@@ -37,6 +37,11 @@
       <summary>Seconds between sweeps for dead sessions, Monitor scripts and background shells</summary>
       <description>Hook updates show at once (the status directory is watched); this only paces what no hook reports.</description>
     </key>
+    <key name="reset-clock" type="b">
+      <default>false</default>
+      <summary>Show when a usage limit resets as a clock time</summary>
+      <description>In the menu's limit rows: the 24h time it resets at, with the time left until then on hover. Off, the other way round.</description>
+    </key>
     <key name="show-limits" type="b">
       <default>true</default>
       <summary>Show each account's usage limits in the top bar, next to its light</summary>
@@ -47,6 +52,25 @@
       <default>120</default>
       <summary>Seconds between checks of the usage limits of the Codex accounts with a working session</summary>
       <description>Idle accounts use nothing, so they are not checked; an account is checked once more when its sessions stop working. Claude Code's limits come from its status line while its sessions run, so they need no check.</description>
+    </key>
+    <key name="limits-auto-check" type="b">
+      <default>false</default>
+      <summary>Check the usage limits of every account with a session on a timer</summary>
+      <description>Every limits-check-minutes minutes; also switched from the menu. Off, they are only updated as sessions work: by Claude Code's status line, and by the Codex check of limits-interval.</description>
+    </key>
+    <key name="limits-check-minutes" type="i">
+      <range min="5" max="1440"/>
+      <default>15</default>
+      <summary>Minutes between timed checks of the usage limits (limits-auto-check)</summary>
+    </key>
+    <key name="auto-resume" type="b">
+      <default>false</default>
+      <summary>Resume a session stopped by its usage limit when the limit resets</summary>
+      <description>bin/claude-resume, the session's StopFailure hook, wakes it; a session it doesn't wake (Codex, or started before the hook was wired) gets “continue” typed in its terminal. The menu's alarm button does this for one session.</description>
+    </key>
+    <key name="prefs-page" type="s">
+      <default>''</default>
+      <summary>Settings page to show when the settings window opens next (general, colours, about); emptied once shown</summary>
     </key>
     <key name="account-order" type="as">
       <default>[]</default>

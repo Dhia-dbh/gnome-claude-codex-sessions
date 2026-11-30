@@ -1,5 +1,5 @@
 /* Claude & Codex Sessions: one light per state, the same for every agent. waiting pulses (extension.js), muted is a
- * hollow ring. Each agent has its own mark. */
+ * hollow ring. Each agent has its own mark. prefs.js's Colours page draws the same lights: keep their colours alike. */
 .claude-panel { spacing: 10px; }
 .claude-agent { spacing: 5px; }
 .claude-mark { color: #d97757; font-weight: bold; }
@@ -40,6 +40,10 @@
 .claude-header { padding-left: 32px; padding-top: 6px; padding-bottom: 2px; }
 .claude-header-label { font-weight: bold; }
 .claude-session { padding-left: 52px; spacing: 10px; }
-.claude-eye { padding: 4px; border-radius: 99px; }
-.claude-eye:hover, .claude-eye:focus { background-color: rgba(255, 255, 255, 0.12); }
+/* round icon buttons in the menu rows: mute (eye), check the limits now (refresh), resume when the limit resets
+ * (alarm, lit while a resume is planned) */
+.claude-button { padding: 4px; border-radius: 99px; }
+.claude-button:hover, .claude-button:focus { background-color: rgba(255, 255, 255, 0.12); }
+.claude-button-on { color: #e5a50a; background-color: rgba(229, 165, 10, 0.18); }
+.claude-button-on:hover, .claude-button-on:focus { background-color: rgba(229, 165, 10, 0.3); }
 .claude-hidden-note { font-size: 0.9em; color: rgba(255, 255, 255, 0.55); }

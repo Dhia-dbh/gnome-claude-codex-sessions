@@ -1,11 +1,13 @@
-/* Claude & Codex Sessions: settings window (GNOME 42, GTK 4 + libadwaita). Every row is bound straight to its
- * GSettings key, so changes apply to the top bar as soon as they are made. Accounts are the config dirs
- * found in ~ (~/.claude -> default, ~/.claude-<id> -> <id>, and the same for ~/.codex, as
- * bin/claude-status-hook names them) plus any account a status file or the saved order mentions. They are
- * saved under extension.js's accountKey(): the bare id for Claude, codex:<id> for Codex. */
+/* Claude & Codex Sessions: settings window (GNOME 42, GTK 4 + libadwaita), in three pages: Settings, Colours (what
+ * the lights, marks, bars and buttons mean) and About. It opens on the page the extension's menu asks for in
+ * prefs-page. Every setting row is bound straight to its GSettings key, so changes apply to the top bar as soon as
+ * they are made. Accounts are the config dirs found in ~ (~/.claude -> default, ~/.claude-<id> -> <id>, and the
+ * same for ~/.codex, as bin/claude-status-hook names them) plus any account a status file or the saved order
+ * mentions. They are saved under extension.js's accountKey(): the bare id for Claude, codex:<id> for Codex. */
 
-const { Adw, Gio, GLib, Gtk } = imports.gi;
+const { Adw, Gdk, Gio, GLib, Gtk } = imports.gi;
 const ExtensionUtils = imports.misc.extensionUtils;
+const Me = ExtensionUtils.getCurrentExtension();
 
 function init() {
 }
@@ -127,9 +129,8 @@ function accountsGroups(settings) {
     return Object.values(groups);
 }
 
-function fillPreferencesWindow(window) {
-    const settings = ExtensionUtils.getSettings();
-    const page = new Adw.PreferencesPage();
+function generalPage(settings) {
+    const page = new Adw.PreferencesPage({ name: 'general', title: 'Settings', icon_name: 'preferences-system-symbolic' });
 
     const sessions = new Adw.PreferencesGroup({ title: 'Sessions', description: 'Which sessions appear in the top bar and the menu' });
     sessions.add(switchRow(settings, 'show-idle', 'Show idle sessions', 'Sessions not doing anything since they started'));
@@ -155,7 +156,24 @@ function fillPreferencesWindow(window) {
 
     const menu = new Adw.PreferencesGroup({ title: 'Menu' });
     menu.add(switchRow(settings, 'show-messages', 'Show what a waiting session is asking'));
+    menu.add(switchRow(settings, 'reset-clock', 'Show when limits reset as a time of day', 'Such as “resets at 19:55”, with the time left on hover. Off, the time left, with the time of day on hover'));
     page.add(menu);
+
+    const limits = new Adw.PreferencesGroup({
+        title: 'Usage limits',
+        description: 'As sessions work, their limits are updated: Claude Code tells its status line, and Codex is asked. Each account in the menu also has a button to check them now',
+    });
+    limits.add(switchRow(settings, 'limits-auto-check', 'Check them on a timer', 'For every account with a session, even an idle one. Also switched from the menu'));
+    const every = new Adw.ActionRow({ title: 'Minutes between checks' });
+    const minutes = Gtk.SpinButton.new_with_range(5, 1440, 5);
+    minutes.valign = Gtk.Align.CENTER;
+    settings.bind('limits-check-minutes', minutes, 'value', Gio.SettingsBindFlags.DEFAULT);
+    settings.bind('limits-auto-check', every, 'sensitive', Gio.SettingsBindFlags.GET);
+    every.add_suffix(minutes);
+    limits.add(every);
+    limits.add(switchRow(settings, 'auto-resume', 'Resume sessions when their limit resets',
+        'A session stopped by its usage limit carries on once the limit resets: its hook wakes it, or “continue” is typed in its terminal. The alarm button in the menu does it for one session'));
+    page.add(limits);
 
     accountsGroups(settings).forEach(group => page.add(group));
 
@@ -166,14 +184,180 @@ function fillPreferencesWindow(window) {
     settings.bind('refresh-interval', spin, 'value', Gio.SettingsBindFlags.DEFAULT);
     refresh.add_suffix(spin);
     advanced.add(refresh);
-    const limits = new Adw.ActionRow({ title: 'Codex limits check interval', subtitle: 'Seconds between asks for the usage limits of Codex accounts with a working session. Idle accounts are not asked. Claude’s come from its sessions.' });
+    const codex = new Adw.ActionRow({ title: 'Codex limits check interval', subtitle: 'Seconds between asks for the usage limits of Codex accounts with a working session. Idle accounts are not asked. Claude’s come from its sessions.' });
     const limitsSpin = Gtk.SpinButton.new_with_range(60, 3600, 30);
     limitsSpin.valign = Gtk.Align.CENTER;
     settings.bind('limits-interval', limitsSpin, 'value', Gio.SettingsBindFlags.DEFAULT);
-    limits.add_suffix(limitsSpin);
-    advanced.add(limits);
+    codex.add_suffix(limitsSpin);
+    advanced.add(codex);
     page.add(advanced);
+    return page;
+}
 
-    window.add(page);
-    window.set_default_size(480, 640);
+// The lights, marks and bars as extension.js and stylesheet.css draw them (keep the colours alike), on a dark chip
+// like the top bar's and the menu's, whatever the window's theme
+const CSS = `
+.claude-chip { background-color: #242424; border-radius: 8px; padding: 5px 9px; min-width: 22px; }
+.claude-light { min-width: 10px; min-height: 10px; border-radius: 99px; }
+.claude-limited { background-color: #c01c28; border: 2px solid #ff7b63; min-width: 7px; min-height: 7px; }
+.claude-waiting { background-color: #e01b24; box-shadow: 0 0 5px rgba(224, 27, 36, 0.8); }
+.claude-working { background-color: #e5a50a; }
+.claude-monitor { background-color: #9141ac; }
+.claude-shell { background-color: #3584e4; }
+.claude-done { background-color: #2ec27e; }
+.claude-idle { background-color: #9a9996; }
+.claude-muted { border: 2px solid #9a9996; min-width: 6px; min-height: 6px; }
+@keyframes claude-pulse { to { opacity: 0.27; } }
+.claude-pulse { animation: claude-pulse 700ms ease-in-out infinite alternate; }
+.claude-mark { color: #d97757; font-weight: bold; }
+.claude-mark-codex { color: #f6f5f4; font-family: monospace; }
+.claude-bar { min-height: 6px; border-radius: 3px; background-color: rgba(255, 255, 255, 0.15); }
+.claude-bar-fill { min-height: 6px; border-radius: 3px; }
+.claude-fill-ok { background-color: #f6f5f4; }
+.claude-fill-low { background-color: #e5a50a; }
+.claude-icon { color: #f6f5f4; }
+.claude-icon-on { color: #e5a50a; }
+`;
+
+const LIGHTS = [
+    ['limited', 'Hit its usage limit', 'Its turn stopped on a usage limit. Clears on its next prompt'],
+    ['waiting', 'Needs you', 'A permission prompt or a question. Pulses (Settings → Pulse when a session needs you)'],
+    ['working', 'Working', 'Running a turn'],
+    ['monitor', 'Monitoring a script', 'Its turn has ended, and a Monitor script it started still runs'],
+    ['shell', 'Waiting on a shell', 'Its turn has ended, and a background Bash command still runs'],
+    ['done', 'Done', 'Its last turn has ended'],
+    ['idle', 'Idle', 'No turn since it started (shown with Settings → Show idle sessions)'],
+    ['muted', 'Muted', 'Every session of the account is muted, so its top-bar light is only a ring'],
+];
+
+function chip(...children) {
+    const box = new Gtk.Box({ css_classes: ['claude-chip'], valign: Gtk.Align.CENTER, halign: Gtk.Align.CENTER, spacing: 6 });
+    children.forEach(child => box.append(child));
+    return box;
+}
+
+function lightWidget(state) {
+    return new Gtk.Box({ css_classes: ['claude-light', `claude-${state}`], valign: Gtk.Align.CENTER, halign: Gtk.Align.CENTER });
+}
+
+// left: what is left of the window (0..1)
+function barWidget(left, level) {
+    const track = new Gtk.Box({ css_classes: ['claude-bar'], valign: Gtk.Align.CENTER, width_request: 48 });
+    track.append(new Gtk.Box({ css_classes: ['claude-bar-fill', `claude-fill-${level}`], width_request: Math.round(48 * left), halign: Gtk.Align.START }));
+    return track;
+}
+
+function iconWidget(name, on) {
+    return new Gtk.Image({ icon_name: name, css_classes: [on ? 'claude-icon-on' : 'claude-icon'] });
+}
+
+function legendRow(widget, title, subtitle) {
+    const row = new Adw.ActionRow({ title, subtitle: subtitle || '' });
+    row.add_prefix(chip(widget));
+    return row;
+}
+
+function coloursPage(settings) {
+    const page = new Adw.PreferencesPage({ name: 'colours', title: 'Colours', icon_name: 'preferences-color-symbolic' });
+
+    const lights = new Adw.PreferencesGroup({
+        title: 'Lights',
+        description: 'Each session in the menu has one. In the top bar, each account has the light of its most urgent unmuted session, in this order',
+    });
+    for (const [state, title, subtitle] of LIGHTS) {
+        const light = lightWidget(state);
+        lights.add(legendRow(light, title, subtitle));
+        if (state === 'waiting') {
+            const pulse = () => {
+                if (settings.get_boolean('pulse-waiting'))
+                    light.add_css_class('claude-pulse');
+                else
+                    light.remove_css_class('claude-pulse');
+            };
+            pulse();
+            const id = settings.connect('changed::pulse-waiting', pulse);
+            light.connect('destroy', () => settings.disconnect(id));
+        }
+    }
+    page.add(lights);
+
+    const marks = new Adw.PreferencesGroup({ title: 'Agents', description: 'In the top bar, each agent’s mark comes before its accounts’ lights' });
+    marks.add(legendRow(new Gtk.Label({ label: '✳', css_classes: ['claude-mark'] }), 'Claude Code'));
+    marks.add(legendRow(new Gtk.Label({ label: '>_', css_classes: ['claude-mark', 'claude-mark-codex'] }), 'Codex'));
+    page.add(marks);
+
+    const limits = new Adw.PreferencesGroup({
+        title: 'Usage limits',
+        description: 'A bar per window (5h, weekly…) under each account in the menu, and the 5h one over the weekly one after its light in the top bar. A bar empties as the window is used',
+    });
+    limits.add(legendRow(barWidget(0.7, 'ok'), 'Plenty left', 'More than 20 % of the window left'));
+    limits.add(legendRow(barWidget(0.15, 'low'), 'Running low', '20 % or less left'));
+    limits.add(legendRow(barWidget(0, 'out'), 'None left', 'Its sessions stop until the window resets'));
+    page.add(limits);
+
+    const buttons = new Adw.PreferencesGroup({ title: 'Menu buttons' });
+    buttons.add(legendRow(iconWidget('view-reveal-symbolic'), 'Mute', 'Keeps a session out of its account’s top-bar light; the crossed eye shows it is muted'));
+    buttons.add(legendRow(iconWidget('view-refresh-symbolic'), 'Check the usage limits', 'Asks for an account’s limits and reset times now'));
+    buttons.add(legendRow(iconWidget('alarm-symbolic'), 'Resume when the limit resets',
+        'On a session stopped by its limit, or one in an account out of it: it carries on once the limit resets'));
+    buttons.add(legendRow(iconWidget('alarm-symbolic', true), 'Resume planned', 'The session says when; press again to cancel'));
+    page.add(buttons);
+    return page;
+}
+
+function linkRow(window, title, subtitle, uri) {
+    const row = new Adw.ActionRow({ title, subtitle, activatable: true, tooltip_text: uri });
+    row.add_suffix(new Gtk.Image({ icon_name: 'web-browser-symbolic' }));
+    row.connect('activated', () => Gtk.show_uri(window, uri, Gdk.CURRENT_TIME));
+    return row;
+}
+
+function aboutPage(window) {
+    const page = new Adw.PreferencesPage({ name: 'about', title: 'About', icon_name: 'help-about-symbolic' });
+    const meta = Me.metadata;
+
+    const intro = new Adw.PreferencesGroup();
+    const box = new Gtk.Box({ orientation: Gtk.Orientation.VERTICAL, spacing: 6, margin_top: 12, margin_bottom: 6 });
+    box.append(chip(new Gtk.Label({ label: '✳', css_classes: ['claude-mark'] }), new Gtk.Label({ label: '>_', css_classes: ['claude-mark', 'claude-mark-codex'] })));
+    box.append(new Gtk.Label({ label: meta.name, css_classes: ['title-1'], margin_top: 6 }));
+    box.append(new Gtk.Label({ label: `Version ${meta['version-name']}`, css_classes: ['dim-label'] }));
+    box.append(new Gtk.Label({
+        label: 'Lights in the top bar for every Claude Code and Codex session on this computer, across accounts',
+        wrap: true, justify: Gtk.Justification.CENTER, max_width_chars: 48, margin_top: 6,
+    }));
+    intro.add(box);
+    page.add(intro);
+
+    const author = new Adw.PreferencesGroup({ title: 'Made by Dhia Ben Hamouda' });
+    author.add(linkRow(window, 'GitHub', 'github.com/Dhia-dbh', 'https://github.com/Dhia-dbh'));
+    author.add(linkRow(window, 'LinkedIn', 'linkedin.com/in/dhiabenhamouda', 'https://www.linkedin.com/in/dhiabenhamouda/'));
+    page.add(author);
+
+    const project = new Adw.PreferencesGroup({ title: 'Project', description: 'Not affiliated with Anthropic or OpenAI' });
+    project.add(linkRow(window, 'Source code', meta.url.replace(/^https:\/\//, ''), meta.url));
+    project.add(linkRow(window, 'Report an issue', 'Bugs and ideas are welcome', `${meta.url}/issues`));
+    project.add(linkRow(window, 'License', 'MIT', `${meta.url}/blob/main/LICENSE`));
+    page.add(project);
+    return page;
+}
+
+function fillPreferencesWindow(window) {
+    const settings = ExtensionUtils.getSettings();
+    const provider = new Gtk.CssProvider();
+    provider.load_from_data(CSS);
+    Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION);
+    const pages = { general: generalPage(settings), colours: coloursPage(settings), about: aboutPage(window) };
+    Object.values(pages).forEach(page => window.add(page));
+    // the page the extension's menu asks for: now, and again while the window stays open
+    const show = () => {
+        const page = pages[settings.get_string('prefs-page')];
+        if (!page)
+            return;
+        window.visible_page = page;
+        settings.reset('prefs-page');
+    };
+    show();
+    const id = settings.connect('changed::prefs-page', show);
+    window.connect('close-request', () => settings.disconnect(id));
+    window.set_default_size(520, 680);
 }

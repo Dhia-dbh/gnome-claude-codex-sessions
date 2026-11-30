@@ -18,7 +18,15 @@
  * run; bin/codex-limits, run here every limits-interval seconds for the Codex accounts with a working session,
  * once more when they stop, and for accounts with no limits yet) give each account's windows (5h, weekly, …)
  * as % used, shown for the accounts with sessions: a bar per window that empties as it is used, in the menu and
- * (show-limits) in the top bar, where the shortest and the longest window (5h, weekly) are stacked.
+ * (show-limits) in the top bar, where the shortest and the longest window (5h, weekly) are stacked. They are also
+ * asked for on demand (bin/claude-limits, bin/codex-limits): by an account's refresh button in the menu, and with
+ * limits-auto-check (the menu's switch) every limits-check-minutes for every account with a session.
+ * Resuming: a session stopped by its usage limit can carry on once it resets. Its resume is planned in
+ * resume/<session_id>.json by bin/claude-resume (for every limited session with auto-resume, by hand with the
+ * alarm button of a session in an account out of its limit); a limited Claude session's own StopFailure hook
+ * (bin/claude-resume again) wakes it, and the extension types `continue` in the terminal of any other.
+ * The menu fits in half the screen: each account's sessions scroll within an equal share of it, the whole list
+ * scrolls past that, and the footer stays put. A right click on the indicator opens the settings window's pages.
  * GNOME Shell 42 (legacy imports).
  */
 
@@ -26,6 +34,7 @@ const { GLib, Gio, St, Clutter, Meta } = imports.gi;
 const Main = imports.ui.main;
 const PanelMenu = imports.ui.panelMenu;
 const PopupMenu = imports.ui.popupMenu;
+const Util = imports.misc.util;
 const ExtensionUtils = imports.misc.extensionUtils;
 const Me = ExtensionUtils.getCurrentExtension();
 
@@ -33,9 +42,17 @@ const STALE = 12 * 3600;   // sessions whose process could not be found: hidden 
 const DIR = GLib.build_filenamev([GLib.get_user_cache_dir(), 'claude-status']);
 const MUTED = GLib.build_filenamev([DIR, 'muted']);
 const LIMITS = GLib.build_filenamev([DIR, 'limits']);
+const RESUME = GLib.build_filenamev([DIR, 'resume']);
 const STALE_LIMITS = 15 * 60;   // limits older than this say how old they are (Claude's stop updating with its sessions)
 const BAR = 140;                // width of a limit's bar in the menu
 const PANEL_BAR = 32;           // and in the top bar
+const PLAN_GRACE = 30;          // seconds a limited session's own hook (bin/claude-resume) has to plan its resume, before the extension does
+const WAKE_GRACE = 60;          // and to wake it once the time comes, before the extension types `continue` instead
+const MIN_ROWS = 2;             // sessions an account always has room for in the menu; past that, the whole list scrolls
+const MODIFIERS = Clutter.ModifierType.SHIFT_MASK | Clutter.ModifierType.CONTROL_MASK | Clutter.ModifierType.MOD1_MASK |
+    Clutter.ModifierType.SUPER_MASK | Clutter.ModifierType.MOD4_MASK;
+// the settings window's pages (prefs.js), in the right-click menu
+const PAGES = [['Settings…', 'general'], ['Colours…', 'colours'], ['About…', 'about']];
 // most urgent first: the top bar shows the first state any unmuted session of the account is in
 const ORDER = ['limited', 'waiting', 'working', 'monitor', 'shell', 'done', 'idle'];
 const STATES = {
@@ -142,6 +159,7 @@ function readSessions() {
         if (!alive(s)) {
             GLib.unlink(path);
             GLib.unlink(GLib.build_filenamev([MUTED, s.session]));
+            GLib.unlink(planPath(s.session));
             continue;
         }
         s.agent = AGENTS[s.agent] ? s.agent : 'claude';
@@ -191,17 +209,78 @@ function level(left) {
     return left <= 0 ? 'out' : left <= 0.2 ? 'low' : 'ok';
 }
 
-// the Codex homes signed in, by account id: ~/.codex (default) and ~/.codex-<id>, with an auth.json
-function codexHomes() {
-    const home = GLib.get_home_dir();
-    const homes = new Map();
-    for (const name of listDir(home)) {
-        const m = /^\.codex(?:-(.+))?$/.exec(name);
-        const path = m && GLib.build_filenamev([home, name]);
-        if (path && GLib.file_test(GLib.build_filenamev([path, 'auth.json']), GLib.FileTest.EXISTS))
-            homes.set(m[1] || 'default', path);
+function planPath(session) {
+    return GLib.build_filenamev([RESUME, `${session}.json`]);
+}
+
+// Map session -> its resume plan (bin/claude-resume): { at (0: cancelled), made, auto }
+function readPlans() {
+    const plans = new Map();
+    for (const name of listDir(RESUME)) {
+        if (!name.endsWith('.json'))
+            continue;
+        try {
+            const p = JSON.parse(readText(GLib.build_filenamev([RESUME, name])));
+            if (typeof p?.at === 'number')
+                plans.set(name.slice(0, -'.json'.length), p);
+        } catch (e) {
+        }
     }
-    return homes;
+    return plans;
+}
+
+// cancelled rather than removed, so auto-resume leaves the session be until its next limit
+function cancelPlan(session) {
+    GLib.file_set_contents(planPath(session), JSON.stringify({ at: 0, made: Math.floor(GLib.get_real_time() / 1e6) }));
+}
+
+function script(name) {
+    return GLib.build_filenamev([Me.path, 'bin', name]);
+}
+
+// An account's config dir: the one its sessions run with (CLAUDE_CONFIG_DIR, CODEX_HOME), else ~/.<agent>-<id>
+// (~/.<agent> for default), the names the hook takes account ids from
+function accountDir(agent, account, sessions) {
+    const variable = agent === 'claude' ? 'CLAUDE_CONFIG_DIR' : 'CODEX_HOME';
+    for (const s of sessions) {
+        const dir = s.agent === agent && s.account === account && s.pid && environ(s.pid)[variable];
+        if (dir)
+            return dir;
+    }
+    return GLib.build_filenamev([GLib.get_home_dir(), account === 'default' ? `.${agent}` : `.${agent}-${account}`]);
+}
+
+// whether bin/claude-resume, the hook that wakes a limited session, waits under its process (or a shell of it)
+function hookWaits(pid) {
+    const children = p => listDir(`/proc/${p}/task`)
+        .flatMap(t => (readText(`/proc/${p}/task/${t}/children`) || '').split(' ').filter(Boolean));
+    return children(pid).some(c => [c, ...children(c)].some(d => (readText(`/proc/${d}/cmdline`) || '').includes('claude-resume')));
+}
+
+// nothing else has the keyboard: no menu, dialog, overview or lock screen open (they are modal), no modifier held
+function keyboardFree() {
+    const [, , mods] = global.get_pointer();
+    return Main.modalCount === 0 && !(mods & MODIFIERS);
+}
+
+function run(argv) {
+    return new Promise((resolve, reject) => {
+        const proc = Gio.Subprocess.new(argv, Gio.SubprocessFlags.STDOUT_SILENCE | Gio.SubprocessFlags.STDERR_SILENCE);
+        proc.wait_check_async(null, (p, res) => {
+            try {
+                p.wait_check_finish(res);
+                resolve();
+            } catch (e) {
+                reject(e);
+            }
+        });
+    });
+}
+
+// the settings window (prefs.js), on one of its pages
+function openPrefs(settings, page) {
+    settings.set_string('prefs-page', page);
+    ExtensionUtils.openPrefs();
 }
 
 function setMuted(session, muted) {
@@ -282,8 +361,7 @@ function focusSession(s) {
         fail('its terminal window was not found');
         return;
     }
-    const config = (s.pid && environ(s.pid).CLAUDE_CONFIG_DIR) ||
-        GLib.build_filenamev([GLib.get_home_dir(), s.account === 'default' ? '.claude' : `.claude-${s.account}`]);
+    const config = accountDir('claude', s.account, [s]);
     let proc;
     try {
         proc = spawn(['claude', 'agents', '--json'], config);
@@ -331,9 +409,17 @@ function age(seconds) {
         return `${Math.round(seconds)} s`;
     if (seconds < 3600)
         return `${Math.round(seconds / 60)} min`;
-    if (seconds < 2 * 86400)
-        return `${(seconds / 3600).toFixed(1)} h`;
+    if (seconds < 2 * 86400) {
+        const minutes = Math.round(seconds / 60);
+        return `${Math.floor(minutes / 60)}h${String(minutes % 60).padStart(2, '0')}min`;
+    }
     return `${Math.round(seconds / 86400)} days`;
+}
+
+// a moment as a 24h clock time, with its weekday once it is a day or more away
+function clock(seconds, now) {
+    const time = GLib.DateTime.new_from_unix_local(Math.round(seconds));
+    return time.format(seconds - now < 86400 ? '%H:%M' : '%a %H:%M');
 }
 
 function esc(text) {
@@ -359,17 +445,72 @@ function mark(agent, extraClass) {
     });
 }
 
+// a round icon button in a menu row: clicking it doesn't activate the row
+function iconButton(iconName, accessibleName, onClick) {
+    const button = new St.Button({
+        child: new St.Icon({ icon_name: iconName, style_class: 'popup-menu-icon' }),
+        style_class: 'claude-button', can_focus: true, y_align: Clutter.ActorAlign.CENTER, accessible_name: accessibleName,
+    });
+    button.connect('clicked', onClick);
+    return button;
+}
+
+// A hovered row keeps the key focus once the pointer leaves it (for a row that can't take it, or out of the
+// menu), and with it its highlight: the menu takes the focus back then (as when it opens), so only the row under
+// the pointer is lit and the arrow keys still start from the top.
+function unhighlightOnLeave(menu) {
+    menu.actor.connect('leave-event', (actor, event) => {
+        const focus = global.stage.get_key_focus();
+        const to = event.get_related();
+        if (focus && focus !== actor && actor.contains(focus) && !(to && focus.contains(to)))
+            actor.grab_key_focus();
+        return Clutter.EVENT_PROPAGATE;
+    });
+}
+
+// shown while what it asked for is under way
+function dim(button) {
+    button.reactive = false;
+    button.opacity = 100;
+}
+
+// A menu section that scrolls once it is given less height than it needs (a style max-height, from fit())
+class ScrollSection extends PopupMenu.PopupMenuSection {
+    constructor() {
+        super();
+        this.actor = new St.ScrollView({ hscrollbar_policy: St.PolicyType.NEVER, vscrollbar_policy: St.PolicyType.NEVER });
+        this.actor.add_actor(this.box);
+        this.actor._delegate = this;
+    }
+
+    // max: the height it may take (physical pixels). One that scrolls is held at that height: a scroll view around
+    // it lays its content out at its minimum height, which for a scroll view is next to nothing.
+    limit(max) {
+        const scroll = max < this.box.get_preferred_height(-1)[1];
+        const height = Math.floor(max / St.ThemeContext.get_for_stage(global.stage).scale_factor);
+        this.actor.style = scroll ? `min-height: ${height}px; max-height: ${height}px;` : null;
+        // a scroll view takes the wheel even when it has nothing to scroll, which would keep it from the list around it
+        this.actor.vscrollbar_policy = scroll ? St.PolicyType.AUTOMATIC : St.PolicyType.NEVER;
+        this.actor.enable_mouse_scrolling = scroll;
+    }
+}
+
 class Indicator {
     constructor(settings) {
         this.settings = settings;
         this.button = new PanelMenu.Button(0.0, 'Claude & Codex Sessions', false);
         this.box = new St.BoxLayout({ style_class: 'panel-status-menu-box claude-panel' });
         this.button.add_child(this.box);
-        this.section = new PopupMenu.PopupMenuSection();
+        // the sessions scroll within half the screen (fit()); the footer under them stays in reach
+        this.section = new ScrollSection();
         this.button.menu.addMenuItem(this.section);
         this.button.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
-        this.button.menu.addAction('Settings…', () => ExtensionUtils.openPrefs());
+        this.checkItem = new PopupMenu.PopupSwitchMenuItem('', false);
+        this.checkItem.connect('toggled', (item, on) => settings.set_boolean('limits-auto-check', on));
+        this.button.menu.addMenuItem(this.checkItem);
+        this.button.menu.addAction('Settings…', () => openPrefs(settings, 'general'));
         this.button.menu.box.add_style_class_name('claude-menu');
+        unhighlightOnLeave(this.button.menu);
         this.button.menu.connect('open-state-changed', (menu, open) => {
             if (!open)
                 return;
@@ -377,33 +518,88 @@ class Indicator {
             if (GLib.get_monotonic_time() / 1e6 - this.polled > 60)
                 this.pollLimits(this.unknownLimits());
         });
+        // a right click opens the settings window's pages instead (the panel's manager would swap the two menus
+        // on hover, as they share their button)
+        this.pages = new PopupMenu.PopupMenu(this.button, 0.0, St.Side.TOP);
+        this.pages.actor.add_style_class_name('panel-menu');
+        for (const [label, page] of PAGES)
+            this.pages.addAction(label, () => openPrefs(settings, page));
+        unhighlightOnLeave(this.pages);
+        Main.uiGroup.add_actor(this.pages.actor);
+        this.pages.actor.hide();
+        // while one of the two is open it holds the pointer, and a click on the button would only close it: the
+        // other button opens the other menu instead. Ahead of the managers' handlers, which close on any click.
+        const swap = (from, to, button) => from.actor.connect('captured-event', (actor, event) => {
+            if (event.type() !== Clutter.EventType.BUTTON_PRESS || event.get_button() !== button ||
+                !this.button.contains(global.stage.get_event_actor(event)))
+                return Clutter.EVENT_PROPAGATE;
+            from.close();
+            to.open();
+            return Clutter.EVENT_STOP;
+        });
+        swap(this.button.menu, this.pages, Clutter.BUTTON_SECONDARY);
+        swap(this.pages, this.button.menu, Clutter.BUTTON_PRIMARY);
+        pagesManager ??= new PopupMenu.PopupMenuManager(this.button);
+        pagesManager.addMenu(this.pages);
+        this.button.connect('event', (actor, event) => {
+            if (event.type() !== Clutter.EventType.BUTTON_PRESS || event.get_button() !== Clutter.BUTTON_SECONDARY)
+                return Clutter.EVENT_PROPAGATE;
+            this.button.menu.close();
+            this.pages.toggle();
+            return Clutter.EVENT_STOP;
+        });
         Main.panel.addToStatusArea('claude-sessions', this.button, 0, settings.get_string('panel-box'));
         this.panelKey = null;
         this.menuKey = null;
         this.timer = null;
         this.limitsTimer = null;
-        this.polling = null;
+        this.checkTimer = 0;
         this.polled = -Infinity;
-        this.wanted = new Set();    // Codex accounts to ask for their limits next
-        this.working = new Set();   // Codex accounts with a working session at the last refresh
-        this.open = new Set();      // and with any session
+        this.sessions = [];             // at the last refresh
+        this.checking = new Map();      // agent -> the accounts (`<agent>/<account>`) its limits check asks for
+        this.wanted = new Set();        // accounts to ask for their limits next
+        this.told = new Set();          // of those, the ones whose refresh button was pressed
+        this.working = new Set();       // Codex accounts with a working session at the last refresh
+        this.open = new Set();          // accounts with any session
+        this.planning = new Set();      // sessions whose resume bin/claude-resume is planning
+        this.autoPlanned = new Map();   // session -> the limit (its `updated`) auto-resume planned for, once
+        this.waking = false;
+        this.timeouts = new Set();
         this.pending = 0;
+        this.forced = false;
+        this.blocks = [];
         GLib.mkdir_with_parents(LIMITS, 0o755);
+        GLib.mkdir_with_parents(RESUME, 0o755);
         this.watch = Gio.File.new_for_path(DIR).monitor_directory(Gio.FileMonitorFlags.NONE, null);
         this.watchId = this.watch.connect('changed', () => this.queueRefresh());
         this.limitsWatch = Gio.File.new_for_path(LIMITS).monitor_directory(Gio.FileMonitorFlags.NONE, null);
         this.limitsWatchId = this.limitsWatch.connect('changed', () => this.queueRefresh());
+        this.resumeWatch = Gio.File.new_for_path(RESUME).monitor_directory(Gio.FileMonitorFlags.NONE, null);
+        this.resumeWatchId = this.resumeWatch.connect('changed', () => this.queueRefresh());
         this.settingsId = settings.connect('changed', (_, key) => {
+            if (key === 'prefs-page')   // only a note for prefs.js
+                return;
             if (key === 'refresh-interval')
                 this.startTimer();
             if (key === 'limits-interval')
                 this.startLimitsTimer();
+            if (key === 'limits-auto-check' || key === 'limits-check-minutes')
+                this.startCheckTimer();
+            if (key === 'limits-auto-check' && settings.get_boolean(key))
+                this.pollLimits([...this.open]);
+            if (key === 'auto-resume' && !settings.get_boolean(key)) {
+                for (const [session, p] of readPlans()) {
+                    if (p.auto)
+                        GLib.unlink(planPath(session));
+                }
+            }
             this.panelKey = null;   // redraw both with the new settings
             this.refresh(true);
         });
         this.refresh(true);
         this.startTimer();
         this.startLimitsTimer();
+        this.startCheckTimer();
     }
 
     startLimitsTimer() {
@@ -415,45 +611,225 @@ class Indicator {
         });
     }
 
-    // the Codex accounts with open sessions and no limits known yet
-    unknownLimits() {
-        const limits = readLimits();
-        return [...this.open].filter(a => !limits.has(`codex/${a}`));
+    // the timed check of every account's limits (limits-auto-check), and the menu's switch for it
+    startCheckTimer() {
+        if (this.checkTimer)
+            GLib.source_remove(this.checkTimer);
+        this.checkTimer = 0;
+        const on = this.settings.get_boolean('limits-auto-check');
+        const minutes = this.settings.get_int('limits-check-minutes');
+        this.checkItem.label.text = `Check usage limits every ${minutes} min`;
+        this.checkItem.setToggleState(on);
+        if (!on)
+            return;
+        this.checkTimer = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, minutes * 60, () => {
+            this.pollLimits([...this.open]);
+            return GLib.SOURCE_CONTINUE;
+        });
     }
 
-    // Codex tells an account's limits when asked; its answer lands in LIMITS, which is watched. Only a working
-    // session uses any, so idle accounts are not asked. Accounts asked for during a check wait for the next one.
-    // (Claude tells them only to its status line, so there is nothing to ask it here.)
-    pollLimits(accounts) {
-        accounts.forEach(a => this.wanted.add(a));
-        if (this.polling || !this.wanted.size)
-            return;
-        const homes = codexHomes();
-        const paths = [...this.wanted].map(a => homes.get(a)).filter(Boolean);
-        this.wanted.clear();
-        if (!paths.length)
-            return;
-        this.polled = GLib.get_monotonic_time() / 1e6;
-        try {
-            // through bash: a release zip or a checkout on a drive without file modes may not keep the x bit
-            this.polling = Gio.Subprocess.new(['bash', GLib.build_filenamev([Me.path, 'bin', 'codex-limits']), ...paths],
-                Gio.SubprocessFlags.STDOUT_SILENCE | Gio.SubprocessFlags.STDERR_SILENCE);
-            this.polling.wait_async(null, () => {
-                this.polling = null;
+    // the accounts with open sessions and no limits known yet
+    unknownLimits() {
+        const limits = readLimits();
+        return [...this.open].filter(k => !limits.has(k));
+    }
+
+    // whether an account's limits are being asked for, or are about to be
+    isChecking(key) {
+        return this.wanted.has(key) || [...this.checking.values()].some(keys => keys.includes(key));
+    }
+
+    // Ask for the limits of the accounts given (`<agent>/<account>` keys): bin/claude-limits and bin/codex-limits
+    // write them to LIMITS, which is watched. As tasks run, Claude's status line records them and the Codex accounts
+    // with a working session are asked; the rest is asked for here only by a refresh button (told: those accounts,
+    // whose menu is redrawn when their check ends and whose failure is told) or the timed check. Accounts asked for
+    // while their agent's check runs wait for the next one.
+    pollLimits(keys, told = []) {
+        keys.forEach(k => this.wanted.add(k));
+        told.forEach(k => {
+            this.wanted.add(k);
+            this.told.add(k);
+        });
+        for (const agent of Object.keys(AGENTS)) {
+            const asked = [...this.wanted].filter(k => k.startsWith(`${agent}/`));
+            if (this.checking.has(agent) || !asked.length)
+                continue;
+            asked.forEach(k => this.wanted.delete(k));
+            const tell = asked.filter(k => this.told.delete(k));
+            const accounts = asked.map(k => k.slice(agent.length + 1));
+            let proc;
+            try {
+                // through bash: a release zip or a checkout on a drive without file modes may not keep the x bit
+                proc = Gio.Subprocess.new(['bash', script(`${agent}-limits`), ...accounts.map(a => accountDir(agent, a, this.sessions))],
+                    Gio.SubprocessFlags.STDOUT_SILENCE | Gio.SubprocessFlags.STDERR_PIPE);
+            } catch (e) {
+                continue;
+            }
+            this.polled = GLib.get_monotonic_time() / 1e6;
+            this.checking.set(agent, asked);
+            proc.communicate_utf8_async(null, null, (p, res) => {
+                let errors = '';
+                try {
+                    errors = p.communicate_utf8_finish(res)[2] || '';
+                } catch (e) {
+                }
+                if (this.destroyed)
+                    return;
+                this.checking.delete(agent);
+                for (const key of tell) {
+                    const account = key.slice(agent.length + 1);
+                    const why = errors.split('\n').find(line => line.startsWith(`${account}: `));
+                    if (why)
+                        Main.notifyError('Claude & Codex Sessions', `Can’t check the usage limits of ${this.accountName(agent, account)}: ${why.slice(account.length + 2)}`);
+                }
+                if (tell.length)
+                    this.queueRefresh(true);
                 this.pollLimits([]);
             });
-        } catch (e) {
-            this.polling = null;
         }
     }
 
+    // Resume plans: drop those of sessions that are gone or did something else since; plan a limited session's
+    // when auto-resume is on and its own hook hasn't (once per limit); and type `continue` in the sessions whose
+    // time came that no hook is waking. Returns the plans left.
+    resume(sessions) {
+        const plans = readPlans();
+        const now = GLib.get_real_time() / 1e6;
+        for (const [session, p] of plans) {
+            const s = sessions.find(x => x.session === session);
+            if (!s || (p.made < s.updated && s.state !== 'limited')) {
+                GLib.unlink(planPath(session));
+                plans.delete(session);
+            }
+        }
+        const auto = this.settings.get_boolean('auto-resume');
+        for (const s of sessions) {
+            const p = plans.get(s.session);
+            if (auto && s.state === 'limited' && (!p || p.made < s.updated)) {
+                if (now - s.updated >= PLAN_GRACE && this.autoPlanned.get(s.session) !== s.updated) {
+                    this.autoPlanned.set(s.session, s.updated);
+                    this.plan(s, true);
+                }
+            } else if (p?.at > 0 && p.at <= now && s.state !== 'working' && s.state !== 'waiting' &&
+                       (!hookWaits(s.pid) || now - p.at > WAKE_GRACE)) {
+                this.wake(s);
+            }
+        }
+        return plans;
+    }
+
+    // Plan a session's resume for when its account's limit resets (bin/claude-resume plan, with fresh limits)
+    plan(s, auto) {
+        if (this.planning.has(s.session))
+            return;
+        let proc;
+        try {
+            proc = Gio.Subprocess.new(['bash', script('claude-resume'), 'plan', s.session, s.agent,
+                accountDir(s.agent, s.account, this.sessions), ...(auto ? ['auto'] : [])],
+            Gio.SubprocessFlags.STDOUT_SILENCE | Gio.SubprocessFlags.STDERR_SILENCE);
+        } catch (e) {
+            return;
+        }
+        this.planning.add(s.session);
+        proc.wait_async(null, () => {
+            this.planning.delete(s.session);
+            if (!this.destroyed)
+                this.queueRefresh(true);
+        });
+    }
+
+    // Type `continue` and Enter in the terminal of a session whose resume time came, and say so. Nothing is typed
+    // while something else has the keyboard: the next sweep tries again.
+    async wake(s) {
+        if (this.waking)
+            return;
+        this.waking = true;
+        let why;
+        try {
+            why = await this.typeContinue(s);
+        } catch (e) {
+            why = e.message;
+        }
+        this.waking = false;
+        if (this.destroyed || why === 'busy')
+            return;
+        GLib.unlink(planPath(s.session));
+        if (why)
+            Main.notifyError('Claude & Codex Sessions', `Can’t resume ${s.project}: ${why}`);
+        else
+            Main.notify('Claude & Codex Sessions', `Resumed ${s.project}: its usage limit has reset, so “continue” was typed in its terminal`);
+    }
+
+    // Through tmux when the session runs in tmux; else into its window, focused for the moment (the focus is then
+    // given back) and typed on a virtual keyboard. The text and Enter go apart, or Enter could be taken as part of
+    // a paste. Resolves to null once typed, 'busy' to try again later, or why it can't be.
+    async typeContinue(s) {
+        const env = s.pid ? environ(s.pid) : {};
+        if (env.TMUX && env.TMUX_PANE) {
+            const tmux = ['tmux', '-S', env.TMUX.split(',')[0], 'send-keys', '-t', env.TMUX_PANE];
+            await run([...tmux, '-l', 'continue']);
+            await this.wait(200);
+            await run([...tmux, 'Enter']);
+            return null;
+        }
+        const win = s.pid && terminalWindow(s.pid);
+        if (!win)
+            return 'its terminal window was not found';
+        if (!keyboardFree())
+            return 'busy';
+        const previous = global.display.focus_window;
+        const giveBack = () => {
+            if (previous && previous !== win && previous.get_compositor_private() && global.display.focus_window === win)
+                Main.activateWindow(previous, global.display.get_current_time_roundtrip());
+        };
+        Main.activateWindow(win, global.display.get_current_time_roundtrip());
+        for (let i = 0; i < 20 && global.display.focus_window !== win; i++)   // X11 focus takes a moment
+            await this.wait(100);
+        if (global.display.focus_window !== win)
+            return 'its terminal window could not be focused';
+        if (!keyboardFree()) {
+            giveBack();
+            return 'busy';
+        }
+        const keyboard = Clutter.get_default_backend().get_default_seat().create_virtual_device(Clutter.InputDeviceType.KEYBOARD_DEVICE);
+        const press = keyval => {
+            const time = GLib.get_monotonic_time();
+            keyboard.notify_keyval(time, keyval, Clutter.KeyState.PRESSED);
+            keyboard.notify_keyval(time, keyval, Clutter.KeyState.RELEASED);
+        };
+        [...'continue'].forEach(c => press(Clutter.unicode_to_keysym(c.charCodeAt(0))));
+        await this.wait(200);
+        if (global.display.focus_window !== win)
+            return 'the focus moved before Enter could be pressed; “continue” waits in its prompt';
+        press(Clutter.KEY_Return);
+        await this.wait(300);
+        giveBack();
+        return null;
+    }
+
+    // a promise of `ms` milliseconds, never kept once the indicator is gone
+    wait(ms) {
+        return new Promise(resolve => {
+            const id = GLib.timeout_add(GLib.PRIORITY_DEFAULT, ms, () => {
+                this.timeouts.delete(id);
+                resolve();
+                return GLib.SOURCE_REMOVE;
+            });
+            this.timeouts.add(id);
+        });
+    }
+
     // A hook writes <session>.json.tmp and renames it over <session>.json: one refresh for the burst of events.
-    queueRefresh() {
+    // force: rebuild the menu even if it is open (for what a click in it asked).
+    queueRefresh(force) {
+        this.forced ||= force;
         if (this.pending)
             return;
         this.pending = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 100, () => {
             this.pending = 0;
-            this.refresh(false);
+            const forced = this.forced;
+            this.forced = false;
+            this.refresh(forced);
             return GLib.SOURCE_REMOVE;
         });
     }
@@ -506,19 +882,24 @@ class Indicator {
     // force: rebuild the menu even when nothing changed (so the ages are fresh when it opens)
     refresh(force) {
         const all = readSessions();
+        this.sessions = all;
+        const key = s => `${s.agent}/${s.account}`;
         // a Codex account's limits move only while it works: asked for on the limits timer then, and once more
-        // when it stops, for what its last turn used
-        const working = new Set(all.filter(s => s.agent === 'codex' && s.state === 'working').map(s => s.account));
-        const opened = all.filter(s => s.agent === 'codex' && !this.open.has(s.account)).map(s => s.account);
-        this.open = new Set(all.filter(s => s.agent === 'codex').map(s => s.account));
-        const stopped = [...this.working].filter(a => !working.has(a));
+        // when it stops, for what its last turn used (Claude's status line does the same for Claude's)
+        const working = new Set(all.filter(s => s.agent === 'codex' && s.state === 'working').map(key));
+        const open = new Set(all.map(key));
+        const opened = [...open].filter(k => !this.open.has(k));
+        this.open = open;
+        const stopped = [...this.working].filter(k => !working.has(k));
         this.working = working;
         if (stopped.length)
             this.pollLimits(stopped);
-        // an account just opened with nothing known: ask once, so its bars show
-        const limitsNow = opened.length && readLimits();
-        if (opened.length)
-            this.pollLimits(opened.filter(a => !limitsNow.has(`codex/${a}`)));
+        // an account just opened: ask once if nothing is known of it, so its bars show (always, with timed checks)
+        if (opened.length) {
+            const known = readLimits();
+            this.pollLimits(this.settings.get_boolean('limits-auto-check') ? opened : opened.filter(k => !known.has(k)));
+        }
+        const plans = this.resume(all);
         const hiddenStates = this.hiddenStates();
         const sessions = all.filter(s => !hiddenStates.has(s.state));
         const hidden = all.length - sessions.length;
@@ -567,14 +948,19 @@ class Indicator {
         }
 
         const menuKey = `${hidden};` + sessions.map(s => `${s.session}:${s.state}:${s.muted}:${s.message}`).join(',') +
-            ';' + [...limits.keys()].map(k => `${k}:${limitsKey(...k.split('/'))}`).join(',');
+            ';' + [...limits.keys()].map(k => `${k}:${limitsKey(...k.split('/'))}`).join(',') +
+            ';' + [...plans].map(([session, p]) => `${session}:${p.at}`).join(',');
         if (force || (menuKey !== this.menuKey && !this.button.menu.isOpen))
-            this.buildMenu(groups, hidden, limits);
+            this.buildMenu(groups, hidden, limits, plans);
         this.menuKey = menuKey;
     }
 
-    buildMenu(groups, hidden, limits) {
+    buildMenu(groups, hidden, limits, plans) {
+        // the menus around a hovered session keep hold of it, and would reach for it once destroyed: let it go first
+        for (const { list } of this.blocks)
+            list._getMenuItems().forEach(item => (item.active = false));
         this.section.removeAll();
+        this.blocks = [];   // each account's rows that don't scroll, and its sessions that do, for fit()
         if (!groups.length)
             this.section.addMenuItem(new PopupMenu.PopupMenuItem('No sessions to show', { reactive: false }));
         if (hidden) {
@@ -591,22 +977,98 @@ class Indicator {
             heading.add_child(new St.Label({ text: AGENTS[agent].name, style_class: 'claude-agent-label', y_align: Clutter.ActorAlign.CENTER }));
             this.section.addMenuItem(heading);
             for (const [account, ss] of accounts) {
+                const key = `${agent}/${account}`;
                 const header = new PopupMenu.PopupBaseMenuItem({ reactive: false, style_class: 'claude-header' });
                 header.add_child(light(accountState(ss)));
-                header.add_child(new St.Label({ text: this.accountName(agent, account), style_class: 'claude-header-label', y_align: Clutter.ActorAlign.CENTER }));
+                header.add_child(new St.Label({ text: this.accountName(agent, account), style_class: 'claude-header-label', x_expand: true, y_align: Clutter.ActorAlign.CENTER }));
+                header.add_child(this.refreshButton(key));
                 this.section.addMenuItem(header);
-                const l = limits.get(`${agent}/${account}`);
+                const fixed = [header];
+                const l = limits.get(key);
                 for (const w of l?.windows || [])
-                    this.section.addMenuItem(this.limitItem(w, now));
+                    fixed.push(this.limitItem(w, now));
                 if (l && now - l.updated > STALE_LIMITS) {
                     const note = new PopupMenu.PopupMenuItem(`limits as of ${age(now - l.updated)} ago`, { reactive: false, style_class: 'claude-limit' });
                     note.label.add_style_class_name('claude-hidden-note');
-                    this.section.addMenuItem(note);
+                    fixed.push(note);
                 }
-                for (const s of ss)
-                    this.section.addMenuItem(this.sessionItem(s, now));
+                fixed.slice(1).forEach(item => this.section.addMenuItem(item));
+                const out = (l?.windows || []).some(w => w.left <= 0);
+                const list = new ScrollSection();
+                this.section.addMenuItem(list);
+                for (const s of ss) {
+                    const item = this.sessionItem(s, now, plans.get(s.session), out);
+                    list.addMenuItem(item);
+                    // keyboard focus brings a session into view, in its account's list and in the whole menu
+                    item.connect('key-focus-in', () => {
+                        Util.ensureActorVisibleInScrollView(list.actor, item);
+                        Util.ensureActorVisibleInScrollView(this.section.actor, item);
+                    });
+                }
+                this.blocks.push({ fixed, list });
             }
         });
+        this.fit();
+    }
+
+    // Fit the menu in half the screen. Each account gets an equal share of the height its sessions' list has (what
+    // the footer, headings and notes leave), and an account that needs less leaves the rest to the others; its
+    // sessions scroll within it. An account always has room for MIN_ROWS sessions: past that, the whole list scrolls.
+    fit() {
+        const monitor = Main.layoutManager.primaryMonitor;
+        if (!monitor)
+            return;
+        const height = actor => actor.get_preferred_height(-1)[1];
+        const pointer = this.button.menu.actor.get_theme_node();   // the menu's border and arrow
+        const room = Math.floor(monitor.height / 2) - pointer.get_length('-arrow-rise') - 2 * pointer.get_length('-arrow-border-width') -
+            (height(this.button.menu.box) - height(this.section.actor));
+        const blocks = this.blocks.map(({ fixed, list }) => {
+            const first = list.box.get_first_child();
+            return {
+                list, shown: height(list.actor),
+                fixed: fixed.reduce((sum, item) => sum + height(item.actor), 0),
+                need: height(list.box), row: first ? height(first) : 0,
+            };
+        });
+        let left = room - (height(this.section.box) - blocks.reduce((sum, b) => sum + b.fixed + b.shown, 0));
+        let count = blocks.length;
+        for (const b of blocks.sort((x, y) => (x.fixed + x.need) - (y.fixed + y.need))) {
+            const share = Math.max(left / count, b.fixed + Math.min(b.need, MIN_ROWS * b.row));
+            const sessions = Math.min(b.need, share - b.fixed);
+            b.list.limit(sessions);
+            left -= b.fixed + sessions;
+            count--;
+        }
+        this.section.limit(room);
+    }
+
+    // an account's refresh button: asks for its limits now
+    refreshButton(key) {
+        const button = iconButton('view-refresh-symbolic', 'Check the usage limits now', () => {
+            dim(button);
+            this.pollLimits([], [key]);
+        });
+        if (this.isChecking(key))
+            dim(button);
+        return button;
+    }
+
+    // a session's alarm: resume it when its account's limit resets; pressed again (lit), cancelled
+    resumeButton(s, planned) {
+        const button = iconButton('alarm-symbolic', planned ? 'Cancel the resume' : 'Resume when the usage limit resets', () => {
+            dim(button);
+            if (planned) {
+                cancelPlan(s.session);
+                this.queueRefresh(true);
+            } else {
+                this.plan(s, false);
+            }
+        });
+        if (planned)
+            button.add_style_class_name('claude-button-on');
+        if (this.planning.has(s.session))
+            dim(button);
+        return button;
     }
 
     // a limit window: its name, a bar that empties as it is used, and what is left until when
@@ -614,24 +1076,50 @@ class Indicator {
         const item = new PopupMenu.PopupBaseMenuItem({ reactive: false, style_class: 'claude-limit' });
         item.add_child(new St.Label({ text: windowName(w.minutes), style_class: 'claude-limit-name', y_align: Clutter.ActorAlign.CENTER }));
         item.add_child(bar(w.left, BAR));
-        const resets = w.resets_at ? `, resets in ${age(w.resets_at - now)}` : '';
-        item.add_child(new St.Label({ text: `${Math.round(w.left * 100)}% left${resets}`, style_class: 'claude-limit-text', y_align: Clutter.ActorAlign.CENTER }));
+        const left = `${Math.round(w.left * 100)}% left`;
+        if (!w.resets_at) {
+            item.add_child(new St.Label({ text: left, style_class: 'claude-limit-text', y_align: Clutter.ActorAlign.CENTER }));
+            return item;
+        }
+        // how long until it resets and the time it resets at, one shown and the other on hover (reset-clock picks
+        // which). The two are stacked, the one not shown see-through, so the row keeps the width of the wider and
+        // the menu doesn't change shape.
+        const stack = new St.Widget({ layout_manager: new Clutter.BinLayout(), reactive: true, track_hover: true, y_align: Clutter.ActorAlign.CENTER });
+        const until = new St.Label({ text: `${left}, resets in ${age(w.resets_at - now)}`, style_class: 'claude-limit-text', x_align: Clutter.ActorAlign.START });
+        const at = new St.Label({ text: `${left}, resets at ${clock(w.resets_at, now)}`, style_class: 'claude-limit-text', x_align: Clutter.ActorAlign.START });
+        stack.add_child(until);
+        stack.add_child(at);
+        const [shown, hovered] = this.settings.get_boolean('reset-clock') ? [at, until] : [until, at];
+        const show = () => {
+            shown.opacity = stack.hover ? 0 : 255;
+            hovered.opacity = stack.hover ? 255 : 0;
+        };
+        stack.connect('notify::hover', show);
+        show();
+        item.add_child(stack);
         return item;
     }
 
-    sessionItem(s, now) {
+    // plan: its resume plan, if any; out: its account has a window used up
+    sessionItem(s, now, plan, out) {
         const item = new PopupMenu.PopupBaseMenuItem({ style_class: 'claude-session' });
         item.connect('activate', () => focusSession(s));
         const st = STATES[s.state] || STATES.idle;
         item.add_child(light(s.state));
         const detail = s.state === 'waiting' && s.message && this.settings.get_boolean('show-messages') ? `\n<small>${esc(s.message)}</small>` : '';
+        const planned = plan?.at > 0;
+        const resumes = planned ? `, resumes ${plan.at > now ? `in ${age(plan.at - now)}` : 'now'}` : '';
         const label = new St.Label({ x_expand: true, y_align: Clutter.ActorAlign.CENTER });
-        label.clutter_text.set_markup(`<b>${esc(s.project)}</b>  ${st.text}, ${age(now - s.updated)} ago${detail}`);
+        label.clutter_text.set_markup(`<b>${esc(s.project)}</b>  ${st.text}, ${age(now - s.updated)} ago${resumes}${detail}`);
         item.add_child(label);
         item.label_actor = label;
 
+        // the alarm for a session stopped by its limit, or one not busy in an account out of it
+        if (planned || s.state === 'limited' || (out && s.state !== 'working' && s.state !== 'waiting'))
+            item.add_child(this.resumeButton(s, planned));
+
         const icon = new St.Icon({ style_class: 'popup-menu-icon' });
-        const toggle = new St.Button({ child: icon, style_class: 'claude-eye', can_focus: true, y_align: Clutter.ActorAlign.CENTER });
+        const toggle = new St.Button({ child: icon, style_class: 'claude-button', can_focus: true, y_align: Clutter.ActorAlign.CENTER });
         const show = muted => {
             icon.icon_name = muted ? 'view-conceal-symbolic' : 'view-reveal-symbolic';
             label.opacity = muted ? 110 : 255;
@@ -649,25 +1137,33 @@ class Indicator {
     }
 
     destroy() {
+        this.destroyed = true;   // for the checks, plans and typing still under way
         this.settings.disconnect(this.settingsId);
         this.watch.disconnect(this.watchId);
         this.watch.cancel();
         this.wanted.clear();   // a check still running asks for nothing more
         this.limitsWatch.disconnect(this.limitsWatchId);
         this.limitsWatch.cancel();
+        this.resumeWatch.disconnect(this.resumeWatchId);
+        this.resumeWatch.cancel();
         if (this.limitsTimer)
             GLib.source_remove(this.limitsTimer);
+        if (this.checkTimer)
+            GLib.source_remove(this.checkTimer);
         if (this.pending)
             GLib.source_remove(this.pending);
         if (this.timer)
             GLib.source_remove(this.timer);
         this.timer = null;
+        this.timeouts.forEach(id => GLib.source_remove(id));
+        this.pages.destroy();
         this.button.destroy();
     }
 }
 
 let indicator = null;
 let settings = null;
+let pagesManager = null;   // kept for the shell's life: a PopupMenuManager never lets go of the stage
 let boxId = null;
 
 function init() {

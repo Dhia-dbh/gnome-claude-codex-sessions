@@ -50,6 +50,14 @@ process by walking up its own parent processes.
   background Claude session, the extension asks `claude agents --json` for the job id. It then raises a
   terminal already running `claude attach <id>`, or opens a new one.
 - **Muting.** Muting a session creates an empty file, `~/.cache/claude-status/muted/<session id>`.
+- **Fitting the menu.** The menu is at most half the screen tall. The timer switch and **Settings…** sit
+  below the part that scrolls, so they stay in reach. Each account's header and limit bars stay put, and
+  its sessions are in a list of their own. The lists share the height that is left equally. A list that
+  needs less leaves the rest to the others, and the one that needs more scrolls. Each list keeps room for
+  two sessions. When the accounts need more than half the screen even then, the whole menu scrolls too.
+- **Right-click.** A right click on the indicator opens a second menu with the settings window's pages.
+  The window opens on the page asked for, or switches to it if it is already open (the extension sets
+  the `prefs-page` key, which `prefs.js` reads and clears).
 
 ## Usage limits
 
@@ -71,10 +79,62 @@ Neither CLI has a hook for its usage limits, so they come from elsewhere and are
   account with no limits known yet opens a session. Accounts without sessions are never asked. Codex's windows depend on the plan: 5h and weekly
   on paid plans, one monthly window on the free plan.
 
+On demand, both are asked directly. This happens when you press an account's refresh button, and, with
+the timer on (Settings → Check them on a timer, or the switch in the menu), for every account with a
+session every 15 minutes:
+
+- **Claude Code**: `bin/claude-limits` asks Anthropic for the account's usage, as `/usage` does
+  (`GET https://api.anthropic.com/api/oauth/usage`), with the login Claude Code keeps in
+  `<config dir>/.credentials.json`. The token goes to `curl` on stdin, never on its command line. A login
+  whose token has expired is skipped: Claude Code renews it the next time a session runs, and renewing it
+  here could race with that.
+- **Codex**: `bin/codex-limits`, as above.
+
+A refresh button that fails says why in a notification (not signed in, login expired, network error).
+The timer fails silently and tries again next time.
+
 A window whose reset time has passed counts as unused until new values arrive. Limits show only for
 accounts with open sessions: in the menu, a bar per window under the account; in the top bar (Settings →
 Show usage limits in the top bar), the shortest and longest window (5h over weekly) stacked after the
 account's light. A bar empties as the limit is used; it is white, and amber with 20 % or less left.
+
+## Resuming after a usage limit
+
+A session's resume is planned in `~/.cache/claude-status/resume/<session id>.json`: when (`at`), when it
+was decided (`made`), and whether the setting did it (`auto`) rather than the alarm button.
+`claude-resume plan` writes it. It asks for fresh limits (`claude-limits` or `codex-limits`), takes the
+most used window as the one that stopped the session, and plans for a minute after that window resets.
+When no window resets later, it plans for half an hour later.
+
+Plans are made in three ways:
+
+- **The alarm button** in the menu plans one session. Pressed again, it cancels the plan (`at` is set to 0).
+- **The `StopFailure` hook.** `install.sh` adds `bin/claude-resume` as a second `rate_limit` hook for Claude
+  Code, with `asyncRewake`, so Claude Code runs it in the background and doesn't wait for it. With
+  Settings → Resume sessions when their limit resets on, the hook plans the resume itself. It needs no
+  extension, so it works while the screen is locked (GNOME turns extensions off then).
+- **The extension**, with the setting on, plans any limited session that has no plan 30 seconds after it
+  stopped: sessions started before the hook was wired. Codex sessions never show as limited (Codex has
+  no usage-limit hook), so the setting doesn't see them stop. Use the alarm button instead: it shows on
+  the sessions of an account whose limit is used up.
+
+Then, when the planned time comes:
+
+- **Claude Code**, through the hook. The hook waits while the session stays stopped on its limit. When the
+  time comes, it exits with code 2. Claude Code then wakes the session with the hook's message: *The
+  usage limit that stopped this session has reset. Carry on with the task you were doing when it
+  stopped.* The session then picks up its task again. The hook never holds up `claude -p`, which would
+  wait for it.
+- **Everything else**, through the terminal. The extension types `continue` and <kbd>Enter</kbd> into
+  the session's terminal. This covers Codex, which has no usage-limit hook, and Claude sessions without
+  the hook, or whose hook hasn't woken them a minute after the time. A session in tmux gets the keys
+  through `tmux send-keys`. Otherwise the extension raises the session's terminal window, as clicking
+  the session does, and types on a virtual keyboard. Then it gives the focus back to the window that had
+  it. It waits while you hold a modifier key or a dialog is open, and tries again on the next sweep. A
+  notification says when a session was resumed, or why it couldn't be.
+
+A plan is dropped when the session does anything else first (you prompt it, or it ends), and when it
+can't be carried out. Nothing is typed into a session that is working or waiting for you.
 
 ## Files
 
@@ -86,5 +146,7 @@ account's light. A bar empties as the limit is used; it is white, and amber with
 | `stylesheet.css` | light colours |
 | `bin/claude-status-hook` | the Claude Code and Codex hook |
 | `bin/claude-status-line` | Claude Code status line that records usage limits |
+| `bin/claude-limits` | asks Anthropic for Claude accounts' usage limits (refresh button, timer) |
 | `bin/codex-limits` | asks Codex for its accounts' usage limits |
+| `bin/claude-resume` | plans a resume, and the `StopFailure` hook that wakes a Claude session |
 | `install.sh` | installer |
