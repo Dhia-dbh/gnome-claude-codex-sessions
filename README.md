@@ -27,10 +27,18 @@ across several accounts of each at once.
   account (work, personal, …). The colours mean the same thing for both.
 - **Usage limits per account.** Bars that empty as the 5-hour and weekly limits are used, with the time
   until each resets, under every account in the menu, and (optional) stacked after its light in the top
-  bar. Only accounts with open sessions show them.
+  bar. Only accounts with open sessions show them. A button by each account checks them now, and a switch
+  in the menu checks them on a timer (every 15 minutes by default).
+- **Resume after a usage limit.** A session stopped by its limit can carry on by itself once the limit
+  resets: its hook wakes it, or `continue` is typed in its terminal. On for every session in the settings,
+  or for one with the alarm button next to it.
 - **Click a session** in the menu to raise its terminal. Background sessions (`claude --bg`) open in a
   terminal attached to them.
 - **Mute** a session (eye icon) to keep it out of the top-bar light.
+- **Fits in half the screen.** Each account gets the same share of the menu, and its sessions scroll
+  within it. With many accounts the whole menu scrolls; the settings stay in reach below it.
+- **Right-click the indicator** for the settings window's pages: Settings, Colours (what each light and
+  mark means) and About.
 - **Rename and reorder accounts**, and choose which states are shown, in the settings window.
 - **Instant updates**: Claude Code hooks write each session's state, and the extension watches them.
 
@@ -51,9 +59,9 @@ across several accounts of each at once.
 |---|---|
 | **Version** | 1.1.1 ([changelog](https://github.com/Dhia-dbh/gnome-claude-codex-sessions/releases)) |
 | **GNOME Shell** | 42 (tested on Pop!_OS 22.04, X11) |
-| **Claude Code** | with hooks (`StopFailure` for the usage-limit light) |
+| **Claude Code** | with hooks (`StopFailure` for the usage-limit light and resuming) |
 | **Codex CLI** | optional, with hooks (on by default; trust them once with `/hooks`) |
-| **Tools** | `jq`, `glib-compile-schemas` |
+| **Tools** | `jq`, `curl`, `glib-compile-schemas` |
 | **License** | MIT |
 
 The project was called *Claude Sessions* until it learned about Codex. Its extension id
@@ -108,8 +116,10 @@ Codex works the same way with `CODEX_HOME`: `~/.codex` → **default**, `~/.code
 ![Settings window](docs/screenshots/settings.png)
 ![Accounts settings](docs/screenshots/settings-accounts.png)
 
-Open them from the menu (**Settings…**) or with `gnome-extensions prefs claude-sessions@dhia.local`.
-Every option is described in [docs/settings.md](docs/settings.md).
+Open them from the menu (**Settings…**), by right-clicking the indicator, or with
+`gnome-extensions prefs claude-sessions@dhia.local`. The window has three pages: **Settings**,
+**Colours** (what each light, mark and bar means) and **About**. Every option is described in
+[docs/settings.md](docs/settings.md).
 
 ## Documentation
 

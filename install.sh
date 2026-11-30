@@ -3,7 +3,9 @@
 # schema, and wires the hook into every Claude Code account found in ~ (the settings.json of ~/.claude and
 # ~/.claude-*) and every Codex home (the hooks.json of ~/.codex and ~/.codex-*).
 # Each Claude account also gets bin/claude-status-line as its status line, which records the usage limits;
-# a status line the account already had is kept: claude-status-line runs it and prints its output.
+# a status line the account already had is kept: claude-status-line runs it and prints its output. And
+# bin/claude-resume as a second StopFailure hook, which waits in the background to resume a session stopped by its
+# usage limit (Settings → Resume).
 # Safe to run again: existing hooks for claude-status-hook are replaced.
 # Usage: ./install.sh [config dir...]   (default: every ~/.claude, ~/.claude-*, ~/.codex and ~/.codex-* directory;
 #        a dir named .codex or .codex-* is a Codex home, anything else a Claude config dir)
@@ -13,6 +15,7 @@ uuid=claude-sessions@dhia.local
 ext="$HOME/.local/share/gnome-shell/extensions/$uuid"
 hook="$HOME/.local/bin/claude-status-hook"
 line="$HOME/.local/bin/claude-status-line"
+resume="$HOME/.local/bin/claude-resume"
 
 command -v jq >/dev/null || { echo "jq is required (sudo apt install jq)" >&2; exit 1; }
 
@@ -21,18 +24,22 @@ mkdir -p "$(dirname "$ext")" "$(dirname "$hook")"
 [ "$repo" = "$(cd "$ext" 2>/dev/null && pwd -P)" ] || ln -sfn "$repo" "$ext"
 ln -sf "$repo/bin/claude-status-hook" "$hook"
 ln -sf "$repo/bin/claude-status-line" "$line"
-chmod +x "$repo/bin/claude-status-hook" "$repo/bin/claude-status-line" "$repo/bin/codex-limits"
+ln -sf "$repo/bin/claude-resume" "$resume"
+chmod +x "$repo/bin/claude-status-hook" "$repo/bin/claude-status-line" "$repo/bin/claude-resume" \
+  "$repo/bin/claude-limits" "$repo/bin/codex-limits"
 glib-compile-schemas "$repo/schemas"
-echo "linked $ext, $hook and $line"
+echo "linked $ext, $hook, $line and $resume"
 
 if [ $# -gt 0 ]; then configs=("$@"); else
   configs=()
   for d in "$HOME"/.claude "$HOME"/.claude-* "$HOME"/.codex "$HOME"/.codex-*; do [ -d "$d" ] && configs+=("$d"); done
 fi
 
-# wire(event; matcher; timeout) replaces this hook's entries for the event; the same JSON shape for both agents
-wire='def entry(m; t): (if m then {matcher: m} else {} end) + {hooks: [{type: "command", command: $cmd, timeout: t}]};
-      def wire(event; m; t): .hooks[event] = ([(.hooks[event] // [])[] | select(all(.hooks[]?; .command != $cmd))] + [entry(m; t)]);
+# wire(command; event; matcher; timeout; extra fields) replaces the command's entries for the event, wire(event;
+# matcher; timeout) those of the hook; the same JSON shape for both agents
+wire='def entry(cmd; m; t; x): (if m then {matcher: m} else {} end) + {hooks: [{type: "command", command: cmd, timeout: t} + x]};
+      def wire(cmd; event; m; t; x): .hooks[event] = ([(.hooks[event] // [])[] | select(all(.hooks[]?; .command != cmd))] + [entry(cmd; m; t; x)]);
+      def wire(event; m; t): wire($cmd; event; m; t; {});
       .hooks //= {}'
 codex=0
 for config in "${configs[@]}"; do
@@ -54,14 +61,16 @@ for config in "${configs[@]}"; do
     *)
       file="$config/settings.json"
       [ -f "$file" ] || echo '{}' > "$file"
+      # claude-resume waits in the background (asyncRewake) for a limit to reset: a week at most, so 10 days
       jq --arg cmd "$hook" "$wire"'
         | wire("SessionStart"; null; 10) | wire("UserPromptSubmit"; null; 10) | wire("PostToolUse"; null; 10)
         | wire("Stop"; null; 10) | wire("SessionEnd"; null; 10)
         | wire("Notification"; "permission_prompt|elicitation_dialog"; 10)
         | wire("StopFailure"; "rate_limit"; 10)
+        | wire($resume; "StopFailure"; "rate_limit"; 864000; {asyncRewake: true})
         | if (.statusLine.command // "") | startswith($line) then .
           elif .statusLine.command then .statusLine.command = "\($line) \(.statusLine.command | @sh)"
-          else .statusLine = {type: "command", command: $line} end' --arg line "$line" \
+          else .statusLine = {type: "command", command: $line} end' --arg line "$line" --arg resume "$resume" \
         "$file" > "$file.tmp" && mv "$file.tmp" "$file" ;;
   esac
   echo "hooks wired in $file"

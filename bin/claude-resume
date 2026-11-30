@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+# Resumes Claude Code and Codex sessions stopped by a usage limit once it resets, for the "Claude & Codex Sessions"
+# extension. A session's resume is planned in ~/.cache/claude-status/resume/<session id>.json: {at, made, auto}
+# (at: when, 0 once cancelled; made: when it was decided, so the extension can tell a plan the session has moved on
+# from; auto: planned by Settings → Resume, not by hand).
+#
+# claude-resume plan <session id> <agent> <config dir> [auto]
+#   Plans the session's resume for when its account's limit resets: asks for fresh limits (bin/claude-limits,
+#   bin/codex-limits), takes the most used window as the one that stopped it, and plans for a minute after it
+#   resets (the latest, if several are as full). With no window that resets later, in half an hour. Run by the
+#   extension (the menu's resume button, Settings → Resume) and by the hook below.
+#
+# claude-resume   (Claude Code's StopFailure hook, rate_limit only, with asyncRewake)
+#   Waits in the background while the session stays stopped on its limit, and when the planned time comes exits 2,
+#   which wakes the session with the message below. With Settings → Resume on, it plans the resume itself: GNOME
+#   turns extensions off while the screen is locked, and this needs none. It gives up when the session does
+#   anything else or ends, and never holds up claude -p, which waits for its hooks. The extension types
+#   `continue` in the sessions this doesn't wake (Codex, sessions started before the hook was wired).
+set -u
+status="${XDG_CACHE_HOME:-$HOME/.cache}/claude-status"
+bin=$(dirname "$(readlink -f "$0")")
+mkdir -p "$status/resume"
+
+plan() {   # <session id> <agent> <config dir> [auto]
+  local session=$1 agent=$2 config=$3 auto=${4:+true} account now at
+  account=$(basename "$config"); account=${account#."$agent"}; account=${account#-}
+  account=${account:-default}
+  bash "$bin/$agent-limits" "$config" 2>/dev/null
+  now=$(date +%s)
+  at=$(jq --argjson now "$now" '[.windows[]? | select((.resets_at // 0) > $now)]
+    | if length == 0 then empty else (map(.used) | max) as $top | [.[] | select(.used == $top) | .resets_at] | max + 60 end' \
+    "$status/limits/$agent-$account.json" 2>/dev/null)
+  jq -n --argjson at "${at:-$((now + 1800))}" --argjson made "$now" --argjson auto "${auto:-false}" \
+    '{at: $at, made: $made, auto: $auto}' > "$status/resume/$session.json.$$" &&
+    mv "$status/resume/$session.json.$$" "$status/resume/$session.json"
+}
+
+if [ "${1:-}" = plan ]; then
+  [ $# -ge 4 ] || { echo "usage: claude-resume plan <session id> <agent> <config dir> [auto]" >&2; exit 2; }
+  shift
+  plan "$@"
+  exit 0
+fi
+
+input=$(cat)
+session=$(printf '%s' "$input" | jq -r '.session_id // empty' 2>/dev/null)
+[ -n "$session" ] || exit 0
+file="$status/$session.json"
+saved="$status/resume/$session.json"
+
+# the claude process this runs under, as claude-status-hook finds it
+pid=$PPID
+while [ "$pid" -gt 1 ] && [ "$(cat /proc/$pid/comm 2>/dev/null)" != claude ]; do
+  pid=$(awk '{print $4}' /proc/$pid/stat 2>/dev/null || echo 1)
+done
+[ "$pid" -gt 1 ] || exit 0
+tr '\0' '\n' < /proc/$pid/cmdline | grep -qxE -- '-p|--print' && exit 0
+
+# the limit to wait on, as claude-status-hook records it for this same event
+state() { jq -r '"\(.state) \(.updated)"' "$file" 2>/dev/null; }
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+  read -r st since < <(state)
+  [ "${st:-}" = limited ] && break
+  sleep 1
+done
+[ "${st:-}" = limited ] || exit 0
+
+if [ "$(gsettings --schemadir "$bin/../schemas" get org.gnome.shell.extensions.claude-sessions auto-resume 2>/dev/null)" = true ] &&
+    [ "$(jq -r '.made // 0' "$saved" 2>/dev/null || echo 0)" -lt "$since" ]; then
+  plan "$session" claude "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" auto
+fi
+
+while sleep 10; do
+  read -r st updated < <(state)
+  [ "${st:-}" = limited ] && [ "${updated:-}" = "$since" ] && kill -0 "$pid" 2>/dev/null || exit 0
+  at=$(jq -r '.at // 0' "$saved" 2>/dev/null)
+  if [ "${at:-0}" -gt 0 ] && [ "$at" -le "$(date +%s)" ]; then
+    rm -f "$saved"
+    echo "The usage limit that stopped this session has reset. Carry on with the task you were doing when it stopped." >&2
+    exit 2
+  fi
+done

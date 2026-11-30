@@ -12,11 +12,12 @@ cd ~/src/gnome-claude-codex-sessions
 The script:
 
 1. links the checkout to `~/.local/share/gnome-shell/extensions/claude-sessions@dhia.local`;
-2. links `bin/claude-status-hook` to `~/.local/bin/claude-status-hook`;
+2. links `bin/claude-status-hook`, `bin/claude-status-line` and `bin/claude-resume` to `~/.local/bin/`;
 3. compiles `schemas/`;
 4. adds the hook to each Claude account's `settings.json` and each Codex home's `hooks.json`. Any
    earlier entries for the hook are replaced, so running it again is safe. Your other hooks are not
-   changed.
+   changed. Each Claude account also gets `claude-resume` as a second `StopFailure` hook, which resumes
+   a session stopped by its usage limit ([how-it-works.md](how-it-works.md#resuming-after-a-usage-limit)).
 5. sets `claude-status-line` as each Claude account's status line, to record its usage limits. A status
    line you already had keeps working: it is passed to `claude-status-line`, which runs it.
 
@@ -53,6 +54,8 @@ the extension as above.
 ```sh
 ln -s ~/src/gnome-claude-codex-sessions ~/.local/share/gnome-shell/extensions/claude-sessions@dhia.local
 ln -s ~/src/gnome-claude-codex-sessions/bin/claude-status-hook ~/.local/bin/claude-status-hook
+ln -s ~/src/gnome-claude-codex-sessions/bin/claude-status-line ~/.local/bin/claude-status-line
+ln -s ~/src/gnome-claude-codex-sessions/bin/claude-resume ~/.local/bin/claude-resume
 glib-compile-schemas ~/src/gnome-claude-codex-sessions/schemas
 ```
 
@@ -70,13 +73,20 @@ Then add the hook to the `settings.json` of each account (`~/.claude/settings.js
     "Notification": [{ "matcher": "permission_prompt|elicitation_dialog",
                        "hooks": [{ "type": "command", "command": "~/.local/bin/claude-status-hook" }] }],
     "StopFailure":  [{ "matcher": "rate_limit",
-                       "hooks": [{ "type": "command", "command": "~/.local/bin/claude-status-hook" }] }]
-  }
+                       "hooks": [{ "type": "command", "command": "~/.local/bin/claude-status-hook" }] },
+                     { "matcher": "rate_limit",
+                       "hooks": [{ "type": "command", "command": "~/.local/bin/claude-resume",
+                                   "timeout": 864000, "asyncRewake": true }] }]
+  },
+  "statusLine": { "type": "command", "command": "~/.local/bin/claude-status-line" }
 }
 ```
 
 The `Notification` matcher skips the "still waiting" reminders. The `StopFailure` matcher limits the red
-usage-limit light to rate limits, so it doesn't fire on other API errors.
+usage-limit light to rate limits, so it doesn't fire on other API errors. `claude-resume` runs in the
+background (`asyncRewake`) and may wait as long as the weekly limit does, hence its 10-day timeout. The
+status line records the usage limits; to keep a status line of your own, pass its command to it:
+`"~/.local/bin/claude-status-line 'your command'"`.
 
 For Codex, add the hook to `~/.codex/hooks.json` (or `$CODEX_HOME/hooks.json`) with `--agent codex`, then
 trust it with `/hooks`:
@@ -99,13 +109,14 @@ trust it with `/hooks`:
 
 ```sh
 gnome-extensions disable claude-sessions@dhia.local
-rm ~/.local/share/gnome-shell/extensions/claude-sessions@dhia.local ~/.local/bin/claude-status-hook ~/.local/bin/claude-status-line
+rm ~/.local/share/gnome-shell/extensions/claude-sessions@dhia.local ~/.local/bin/claude-status-hook \
+  ~/.local/bin/claude-status-line ~/.local/bin/claude-resume
 rm -rf ~/.cache/claude-status
 ```
 
 Then remove the `claude-status-hook` entries from each account's `settings.json` and each Codex home's
-`hooks.json`, and the `statusLine` that runs `claude-status-line` (if it wraps your own command, put that
-command back).
+`hooks.json`, the `claude-resume` entries from each `settings.json`, and the `statusLine` that runs
+`claude-status-line` (if it wraps your own command, put that command back).
 
 ## Troubleshooting
 
@@ -115,6 +126,12 @@ command back).
 - **An account is missing or called "default".** The session was started without `CLAUDE_CONFIG_DIR`.
   See [accounts.md](accounts.md).
 - **The light stays red after a usage limit.** It clears on the session's next prompt.
+- **A session didn't resume after its limit reset.** Check that Settings → Resume sessions when their
+  limit resets is on, or that the session's alarm was lit. A Claude session started before `install.sh`
+  added the `claude-resume` hook is resumed by typing `continue` in its terminal instead. That works only
+  when clicking the session in the menu raises its terminal. The notification says what went wrong.
+- **"Can't check the usage limits: its login has expired."** Claude Code renews an account's login when
+  one of its sessions runs. Send a prompt in that account, then try again.
 - **Logs:** `journalctl --user -f /usr/bin/gnome-shell` shows extension errors.
 
 ## Releasing (maintainers)
