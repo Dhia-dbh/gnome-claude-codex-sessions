@@ -34,8 +34,14 @@ if [ -n "$mode" ]; then
   if [ -n "$windows" ] && [ "$windows" != "[]" ] && { [ "$mode" = stopped ] ||
       [ "$windows" != "$(jq -c '.windows' "$file" 2>/dev/null)" ] || [ $((now - updated)) -ge 300 ]; }; then
     mkdir -p "$dir"
+    # Claude Code kills a status line still running when the next one starts: drop the half-written file then,
+    # and those of the runs killed outright (SIGKILL), once they are a minute old
+    tmp="$file.$$"
+    trap 'rm -f "$tmp"' EXIT
+    trap 'exit 1' TERM INT HUP
+    find "$dir" -maxdepth 1 -name '*.json.[0-9]*' -mmin +1 -delete 2>/dev/null
     jq -n --arg account "$account" --argjson windows "$windows" --argjson updated "$now" --arg seen "$session:${state:-}:${changed:-}" \
-      '{agent: "claude", account: $account, updated: $updated, windows: $windows, seen: $seen}' > "$file.$$" && mv "$file.$$" "$file"
+      '{agent: "claude", account: $account, updated: $updated, windows: $windows, seen: $seen}' > "$tmp" && mv "$tmp" "$file"
   fi
 fi
 [ $# -gt 0 ] && [ -n "$1" ] && printf '%s' "$input" | bash -c "$1"

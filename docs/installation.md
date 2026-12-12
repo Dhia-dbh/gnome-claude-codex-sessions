@@ -83,7 +83,9 @@ Then add the hook to the `settings.json` of each account (`~/.claude/settings.js
 ```
 
 The `Notification` matcher skips the "still waiting" reminders. The `StopFailure` matcher limits the red
-usage-limit light to rate limits, so it doesn't fire on other API errors. `claude-resume` runs in the
+usage-limit light to rate limits, so it doesn't fire on other API errors. A turn that Claude Code winds down
+itself as the limit nears or is reached ends with `Stop` instead; the hook then finds Claude Code's usage-limit
+note in the turn's transcript and turns the light red all the same. `claude-resume` runs in the
 background (`asyncRewake`) and may wait as long as the weekly limit does, hence its 10-day timeout. The
 status line records the usage limits; to keep a status line of your own, pass its command to it:
 `"~/.local/bin/claude-status-line 'your command'"`.

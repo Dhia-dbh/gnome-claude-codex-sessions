@@ -30,9 +30,12 @@ plan() {   # <session id> <agent> <config dir> [auto]
   at=$(jq --argjson now "$now" '[.windows[]? | select((.resets_at // 0) > $now)]
     | if length == 0 then empty else (map(.used) | max) as $top | [.[] | select(.used == $top) | .resets_at] | max + 60 end' \
     "$status/limits/$agent-$account.json" 2>/dev/null)
+  tmp="$status/resume/$session.json.$$"
+  trap 'rm -f "$tmp"' EXIT
+  trap 'exit 1' TERM INT HUP
   jq -n --argjson at "${at:-$((now + 1800))}" --argjson made "$now" --argjson auto "${auto:-false}" \
-    '{at: $at, made: $made, auto: $auto}' > "$status/resume/$session.json.$$" &&
-    mv "$status/resume/$session.json.$$" "$status/resume/$session.json"
+    '{at: $at, made: $made, auto: $auto}' > "$tmp" && mv "$tmp" "$status/resume/$session.json"
+  trap - EXIT TERM INT HUP
 }
 
 if [ "${1:-}" = plan ]; then

@@ -44,7 +44,7 @@ across several accounts of each at once.
 
 | Light | Meaning |
 |-------|---------|
-| 🔴 red, outlined | hit its usage limit (the turn stopped on a rate limit) |
+| 🔴 red, outlined | hit its usage limit (the turn was cut off, or wound down, by a usage limit) |
 | 🔴 red, pulsing | needs you (permission prompt or question) |
 | 🟠 amber | working |
 | 🟣 purple | turn ended, a Monitor script is still running |

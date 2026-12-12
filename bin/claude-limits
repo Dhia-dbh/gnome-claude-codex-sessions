@@ -10,6 +10,10 @@
 set -u
 dir="${XDG_CACHE_HOME:-$HOME/.cache}/claude-status/limits"
 mkdir -p "$dir"
+# a run stopped while writing leaves no half-written file (bin/claude-status-line sweeps those of killed runs)
+tmp=
+trap 'rm -f "$tmp"' EXIT
+trap 'exit 1' TERM INT HUP
 failed=0
 fail() { echo "$account: $1" >&2; failed=1; }
 
@@ -34,8 +38,9 @@ for config in "$@"; do
   file="$dir/claude-$account.json"
   # keep the status line's note of the last state it recorded, or it records its own, older values over these
   seen=$(jq -r '.seen // ""' "$file" 2>/dev/null)
+  tmp="$file.$$"
   jq -n --arg account "$account" --argjson windows "$windows" --argjson updated "$(date +%s)" --arg seen "$seen" \
     '{agent: "claude", account: $account, updated: $updated, windows: $windows} + (if $seen != "" then {seen: $seen} else {} end)' \
-    > "$file.$$" && mv "$file.$$" "$file"
+    > "$tmp" && mv "$tmp" "$file"
 done
 exit $failed

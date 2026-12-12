@@ -11,6 +11,10 @@ mkdir -p "$dir"
 # GNOME Shell's PATH rarely has an nvm or npm prefix in it; codex.js also needs node next to it
 codex=$(command -v codex || ls -d "$HOME"/.nvm/versions/node/*/bin/codex "$HOME"/.local/bin/codex "$HOME"/.npm-global/bin/codex 2>/dev/null | sort -V | tail -1)
 [ -n "$codex" ] && PATH="$(dirname "$codex"):$PATH"
+# a run stopped while writing leaves no half-written file (bin/claude-status-line sweeps those of killed runs)
+tmp=
+trap 'rm -f "$tmp"' EXIT
+trap 'exit 1' TERM INT HUP
 failed=0
 
 for home in "$@"; do
@@ -30,7 +34,8 @@ for home in "$@"; do
     | {minutes: .windowDurationMins, used: .usedPercent, resets_at: .resetsAt}]' 2>/dev/null)
   if [ -z "$windows" ] || [ "$windows" = "[]" ]; then echo "$account: no limits in Codex's answer" >&2; failed=1; continue; fi
   file="$dir/codex-$account.json"
+  tmp="$file.$$"
   jq -n --arg account "$account" --argjson windows "$windows" --argjson updated "$(date +%s)" \
-    '{agent: "codex", account: $account, updated: $updated, windows: $windows}' > "$file.$$" && mv "$file.$$" "$file"
+    '{agent: "codex", account: $account, updated: $updated, windows: $windows}' > "$tmp" && mv "$tmp" "$file"
 done
 exit $failed

@@ -2,7 +2,8 @@
 # Claude Code / Codex hook: records each session's state for the "Claude & Codex Sessions" top-bar extension.
 # Claude Code: wired in the settings.json of every account (~/.claude-personal, ~/.claude-work) for
 # SessionStart, UserPromptSubmit, PostToolUse, Stop, StopFailure (rate_limit only), Notification
-# (permission/question only) and SessionEnd.
+# (permission/question only) and SessionEnd. A session is 'limited' when a usage limit stopped its turn: cut off
+# (StopFailure) or wound down by Claude Code (Stop, with a usage-limit note in the turn's transcript).
 # Codex: run as `claude-status-hook --agent codex`, wired in the hooks.json of every Codex home (~/.codex,
 # ~/.codex-work) for SessionStart, UserPromptSubmit, PostToolUse, PermissionRequest, Stop, Interrupt and
 # SessionEnd.
@@ -30,7 +31,21 @@ case "$agent:$event" in
   *:PostToolUse)   # a tool ran, so any permission prompt was answered; skip the write when nothing changed
     [ "$(jq -r '.state // empty' "$file" 2>/dev/null)" = working ] && exit 0
     state=working ;;
-  *:Stop) state=done ;;
+  *:Stop) state=done
+    # Claude Code winds a turn down on its own as a usage limit nears or is reached (a meta message with
+    # usageLimitNote near_limit or wrap_up tells the model to wrap up; release, that the limit was lifted after
+    # all), and that turn ends with Stop, not StopFailure: read its note, the last one since the user's prompt.
+    # (jq 1.6: no `?` inside first(), its try swallows first()'s break; hence the recursion)
+    transcript=$(field .transcript_path)
+    if [ "$agent" = claude ] && [ -r "$transcript" ]; then
+      note=$(tac "$transcript" | jq -Rrn 'def turn: (try input catch null) as $l | if $l == null then empty
+        else ($l | try fromjson catch null) as $e
+          | if $e.type == "user" and $e.usageLimitNote != null then $e.usageLimitNote
+            elif $e.type == "user" and $e.isMeta != true and $e.isCompactSummary != true
+              and ($e.message.content | type == "string" or any(.[]?; .type == "text")) then empty
+            else turn end end; turn' 2>/dev/null)
+      case "$note" in near_limit|wrap_up) state=limited ;; esac
+    fi ;;
   claude:StopFailure)   # the turn died on an API error; only a usage/rate limit gets its own state
     [ "$(field .error)" = rate_limit ] || exit 0
     state=limited ;;
