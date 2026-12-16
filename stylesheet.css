@@ -33,6 +33,9 @@
 .claude-fill-ok { background-color: #f6f5f4; }
 .claude-fill-low { background-color: #e5a50a; }
 .claude-fill-out { background-color: #e01b24; }
+/* the marks splitting the weekly bar into weekly-sections equal shares (placed and sized in extension.js) */
+.claude-tick-fill { background-color: rgba(0, 0, 0, 0.6); }
+.claude-tick-track { background-color: rgba(255, 255, 255, 0.6); }
 
 .claude-menu { min-width: 360px; }
 .claude-agent-header { padding-top: 8px; padding-bottom: 2px; spacing: 8px; }

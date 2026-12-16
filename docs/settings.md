@@ -22,6 +22,7 @@ The window has three pages, and the right-click menu opens each one directly:
 | Top bar | Position | Right | Left, center or right part of the top bar |
 | Menu | Show what a waiting session is asking | on | The prompt text under a waiting session |
 | Menu | Show when limits reset as a time of day | off | Each limit row says when it resets as a 24h time (“resets at 19:55”, with the weekday when a day or more away), and the time left on hover. Off, the other way round |
+| Usage limits | Sections on the weekly bar | 7 | Small marks, half as tall as the bar, split the weekly bar in the menu into this many equal shares (1 to 7); the top bar has none. With 7, one per day: a day's use should take the fill back by one mark at most. 1 for no marks |
 | Usage limits | Check them on a timer | off | Ask for the limits of every account with a session, idle ones too, every few minutes. The same switch is in the menu. Off, limits only update as sessions work. See [how-it-works.md](how-it-works.md#usage-limits) |
 | Usage limits | Minutes between checks | 15 | How often the timer asks (5 to 1440 minutes) |
 | Usage limits | Resume sessions when their limit resets | off | A session stopped by its usage limit carries on by itself once the limit resets. The alarm button in the menu does this for one session. See [how-it-works.md](how-it-works.md#resuming-after-a-usage-limit) |

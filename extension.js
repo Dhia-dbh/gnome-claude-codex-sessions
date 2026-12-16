@@ -2,8 +2,10 @@
  *
  * Reads the status files that ~/.local/bin/claude-status-hook (bin/ in this repo) writes from Claude Code and
  * Codex hooks (~/.cache/claude-status/<session_id>.json: agent claude | codex (missing = claude), account,
- * state idle | working | waiting | limited | done, project, cwd, pid + pidstart of the claude / codex process). The directory is watched, so a hook's write shows at once; a
- * slower sweep (refresh-interval) catches what no hook reports: a session whose process is gone is dropped
+ * state idle | working | waiting | limited | done, project, cwd, pid + pidstart of the claude / codex process,
+ * host + hoststart of the Codex daemon for a Codex thread it runs). The directory is watched, so a hook's write shows at once; a
+ * slower sweep (refresh-interval) catches what no hook reports: a session whose process is gone (or whose thread
+ * the Codex daemon no longer has loaded) is dropped
  * and its file deleted, and a done or idle Claude session still running a Monitor script or a background Bash is
  * shown as 'monitor' or 'shell' instead. The top bar shows, for each agent with live sessions, its mark and
  * one light per account, coloured by the account's most urgent unmuted session; clicking a session in the menu
@@ -46,6 +48,9 @@ const RESUME = GLib.build_filenamev([DIR, 'resume']);
 const STALE_LIMITS = 15 * 60;   // limits older than this say how old they are (Claude's stop updating with its sessions)
 const BAR = 140;                // width of a limit's bar in the menu
 const PANEL_BAR = 32;           // and in the top bar
+const WEEK = 7 * 1440;          // minutes of the weekly window, whose bar in the menu is marked into weekly-sections shares
+const BAR_HEIGHT = 6;           // height of a limit's bar (stylesheet.css)
+const TICK = [2, 3];            // width and height of those marks: half as tall as the bar, so they don't cut it in two
 const PLAN_GRACE = 30;          // seconds a limited session's own hook (bin/claude-resume) has to plan its resume, before the extension does
 const WAKE_GRACE = 60;          // and to wake it once the time comes, before the extension types `continue` instead
 const MIN_ROWS = 2;             // sessions an account always has room for in the menu; past that, the whole list scrolls
@@ -84,15 +89,34 @@ function readText(path) {
     }
 }
 
-// The process is the one the hook saw if it exists and started at the same time (pids get reused).
-function alive(s) {
-    if (!s.pid)
-        return GLib.get_real_time() / 1e6 - s.updated < STALE;
-    const stat = readText(`/proc/${s.pid}/stat`);
+// A process is the one the hook saw if it exists and started at the same time (pids get reused).
+function running(pid, start) {
+    const stat = readText(`/proc/${pid}/stat`);
     if (!stat)
         return false;
     const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ');   // fields from #3 on
-    return Number(fields[22 - 3]) === s.pidstart;
+    return Number(fields[22 - 3]) === start;
+}
+
+// A session is alive while its process runs. A Codex thread run by the Codex daemon (host: `codex app-server
+// --managed-daemon`, which outlives the terminals) is alive while the daemon has it loaded, with its transcript or writer lock open,
+// and while its terminal's codex runs, when the hook could tell which one that is. The daemon unloads a thread a
+// minute after its last terminal closes. Status files from before the hook recorded a host have the daemon as
+// their pid. `opened` keeps each daemon's open files for one sweep.
+function alive(s, opened) {
+    let { pid, pidstart, host, hoststart } = s;
+    if (!host && s.agent === 'codex' && pid && (readText(`/proc/${pid}/cmdline`) || '').includes('\0--managed-daemon\0'))
+        [host, hoststart, pid] = [pid, pidstart, 0];
+    if (host) {
+        if (!running(host, hoststart))
+            return false;
+        if (!opened.has(host))
+            opened.set(host, listDir(`/proc/${host}/fd`).map(fd => readLink(`/proc/${host}/fd/${fd}`)));
+        return opened.get(host).some(path => path.includes(s.session)) && (!pid || running(pid, pidstart));
+    }
+    if (!pid)
+        return GLib.get_real_time() / 1e6 - s.updated < STALE;
+    return running(pid, pidstart);
 }
 
 function readLink(path) {
@@ -142,6 +166,7 @@ function readSessions() {
     } catch (e) {
         return sessions;   // no session has run a hook yet
     }
+    const opened = new Map();
     let info;
     while ((info = enumerator.next_file(null)) !== null) {
         const name = info.get_name();
@@ -156,7 +181,7 @@ function readSessions() {
         }
         if (!s?.state)
             continue;
-        if (!alive(s)) {
+        if (!alive(s, opened)) {
             GLib.unlink(path);
             GLib.unlink(GLib.build_filenamev([MUTED, s.session]));
             GLib.unlink(planPath(s.session));
@@ -243,7 +268,8 @@ function script(name) {
 function accountDir(agent, account, sessions) {
     const variable = agent === 'claude' ? 'CLAUDE_CONFIG_DIR' : 'CODEX_HOME';
     for (const s of sessions) {
-        const dir = s.agent === agent && s.account === account && s.pid && environ(s.pid)[variable];
+        const pid = s.pid || s.host;
+        const dir = s.agent === agent && s.account === account && pid && environ(pid)[variable];
         if (dir)
             return dir;
     }
@@ -430,11 +456,19 @@ function light(state) {
     return new St.Widget({ style_class: `claude-light claude-${state}`, y_align: Clutter.ActorAlign.CENTER });
 }
 
-// A limit as a bar that empties as it is used (its colour: level()); width in logical pixels
-function bar(left, width) {
+// A limit as a bar that empties as it is used (its colour: level()); width in logical pixels. With sections > 1,
+// small marks rise from its bottom edge at each equal share: dark over the fill, light over the empty track.
+function bar(left, width, sections = 1) {
     const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
     const track = new St.Widget({ style_class: 'claude-bar', width: width * scale, y_align: Clutter.ActorAlign.CENTER });
     track.add_child(new St.Widget({ style_class: `claude-bar-fill claude-fill-${level(left)}`, width: Math.round(width * scale * left) }));
+    for (let k = 1; k < sections; k++) {
+        const at = k / sections;
+        track.add_child(new St.Widget({
+            style_class: `claude-tick ${at < left ? 'claude-tick-fill' : 'claude-tick-track'}`,
+            x: Math.round(width * scale * at - TICK[0] * scale / 2), y: (BAR_HEIGHT - TICK[1]) * scale, width: TICK[0] * scale, height: TICK[1] * scale,
+        }));
+    }
     return track;
 }
 
@@ -1071,11 +1105,16 @@ class Indicator {
         return button;
     }
 
+    // the equal shares a window's bar is marked into: weekly-sections for the weekly window, none for the others
+    sections(w) {
+        return w.minutes === WEEK ? this.settings.get_int('weekly-sections') : 1;
+    }
+
     // a limit window: its name, a bar that empties as it is used, and what is left until when
     limitItem(w, now) {
         const item = new PopupMenu.PopupBaseMenuItem({ reactive: false, style_class: 'claude-limit' });
         item.add_child(new St.Label({ text: windowName(w.minutes), style_class: 'claude-limit-name', y_align: Clutter.ActorAlign.CENTER }));
-        item.add_child(bar(w.left, BAR));
+        item.add_child(bar(w.left, BAR, this.sections(w)));
         const left = `${Math.round(w.left * 100)}% left`;
         if (!w.resets_at) {
             item.add_child(new St.Label({ text: left, style_class: 'claude-limit-text', y_align: Clutter.ActorAlign.CENTER }));

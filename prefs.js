@@ -163,6 +163,15 @@ function generalPage(settings) {
         title: 'Usage limits',
         description: 'As sessions work, their limits are updated: Claude Code tells its status line, and Codex is asked. Each account in the menu also has a button to check them now',
     });
+    const sections = new Adw.ActionRow({
+        title: 'Sections on the weekly bar',
+        subtitle: 'Small marks split the weekly bar in the menu into this many equal shares, such as 7 for a day each, to see when a day uses more than its share. 1 for none',
+    });
+    const sectionsSpin = Gtk.SpinButton.new_with_range(1, 7, 1);
+    sectionsSpin.valign = Gtk.Align.CENTER;
+    settings.bind('weekly-sections', sectionsSpin, 'value', Gio.SettingsBindFlags.DEFAULT);
+    sections.add_suffix(sectionsSpin);
+    limits.add(sections);
     limits.add(switchRow(settings, 'limits-auto-check', 'Check them on a timer', 'For every account with a session, even an idle one. Also switched from the menu'));
     const every = new Adw.ActionRow({ title: 'Minutes between checks' });
     const minutes = Gtk.SpinButton.new_with_range(5, 1440, 5);
@@ -215,6 +224,8 @@ const CSS = `
 .claude-bar-fill { min-height: 6px; border-radius: 3px; }
 .claude-fill-ok { background-color: #f6f5f4; }
 .claude-fill-low { background-color: #e5a50a; }
+.claude-tick-fill { background-color: rgba(0, 0, 0, 0.6); }
+.claude-tick-track { background-color: rgba(255, 255, 255, 0.6); }
 .claude-icon { color: #f6f5f4; }
 .claude-icon-on { color: #e5a50a; }
 `;
@@ -240,11 +251,20 @@ function lightWidget(state) {
     return new Gtk.Box({ css_classes: ['claude-light', `claude-${state}`], valign: Gtk.Align.CENTER, halign: Gtk.Align.CENTER });
 }
 
-// left: what is left of the window (0..1)
-function barWidget(left, level) {
+// left: what is left of the window (0..1); sections: equal shares marked on it, as extension.js's bar() does
+function barWidget(left, level, sections = 1) {
     const track = new Gtk.Box({ css_classes: ['claude-bar'], valign: Gtk.Align.CENTER, width_request: 48 });
     track.append(new Gtk.Box({ css_classes: ['claude-bar-fill', `claude-fill-${level}`], width_request: Math.round(48 * left), halign: Gtk.Align.START }));
-    return track;
+    if (sections < 2)
+        return track;
+    const overlay = new Gtk.Overlay({ child: track, valign: Gtk.Align.CENTER });
+    for (let k = 1; k < sections; k++) {
+        overlay.add_overlay(new Gtk.Box({
+            css_classes: [k / sections < left ? 'claude-tick-fill' : 'claude-tick-track'],
+            halign: Gtk.Align.START, valign: Gtk.Align.END, margin_start: Math.round(48 * k / sections) - 1, width_request: 2, height_request: 3,
+        }));
+    }
+    return overlay;
 }
 
 function iconWidget(name, on) {
@@ -293,6 +313,8 @@ function coloursPage(settings) {
     limits.add(legendRow(barWidget(0.7, 'ok'), 'Plenty left', 'More than 20 % of the window left'));
     limits.add(legendRow(barWidget(0.15, 'low'), 'Running low', '20 % or less left'));
     limits.add(legendRow(barWidget(0, 'out'), 'None left', 'Its sessions stop until the window resets'));
+    limits.add(legendRow(barWidget(0.55, 'ok', 7), 'Weekly sections',
+        'Marks splitting the weekly bar into equal shares in the menu (Settings → Sections on the weekly bar). With 7, a day’s use should take the fill back by one mark at most'));
     page.add(limits);
 
     const buttons = new Adw.PreferencesGroup({ title: 'Menu buttons' });

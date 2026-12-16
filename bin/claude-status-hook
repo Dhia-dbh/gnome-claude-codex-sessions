@@ -10,8 +10,8 @@
 # The account is the config dir's name: ~/.claude-work -> "work", ~/.claude -> "default" (CLAUDE_CONFIG_DIR);
 # for Codex the same with ~/.codex (CODEX_HOME).
 # Status files: ~/.cache/claude-status/<session_id>.json, with the agent and the claude / codex process's
-# pid + start time so the extension can tell a live session from one that was killed. No pop-ups (removed
-# 2026-11-16).
+# pid + start time so the extension can tell a live session from one that was killed (and, for a Codex thread
+# run by the Codex daemon, the daemon's as host + hoststart). No pop-ups (removed 2026-11-16).
 set -u
 agent=claude
 [ "${1:-}" = --agent ] && agent=${2:-claude}
@@ -24,6 +24,13 @@ event=$(field .hook_event_name)
 cwd=$(field .cwd)
 [ -n "$session" ] || exit 0
 file="$dir/$session.json"
+
+# Codex's own background threads (the memories agent, in $CODEX_HOME/memories) keep no transcript and never
+# send Stop or SessionEnd: not shown. Codex reads Stop and Interrupt output as JSON, so those still get one.
+if [ "$agent" = codex ] && [ -z "$(field .transcript_path)" ]; then
+  case "$event" in Stop|Interrupt) echo '{}' ;; esac
+  exit 0
+fi
 
 case "$agent:$event" in
   *:SessionStart) state=idle ;;
@@ -76,13 +83,40 @@ done
 pidstart=0
 if [ "$pid" -gt 1 ]; then pidstart=$(awk '{print $22}' /proc/$pid/stat); else pid=0; fi
 
+# Codex's TUI (since about 0.16x; older ones run the session themselves) runs its threads in a shared daemon,
+# `codex app-server --managed-daemon`, that outlives the terminals. (An editor's own `codex app-server` is no
+# daemon: it ends with the editor, so it stays the session's process.) The daemon is then the host, and the session's process is the terminal's codex: the one codex client that can be running
+# the thread, with the same Codex home and directory and not claimed by another session. A client this session
+# already had stays its own. The pid is 0 when that can't be told; the extension then raises no terminal and types
+# nothing into one.
+host=0 hoststart=0
+if [ "$agent" = codex ] && [ "$pid" -gt 0 ] && tr '\0' '\n' < /proc/$pid/cmdline | grep -qx -- --managed-daemon; then
+  host=$pid hoststart=$pidstart pid=0 pidstart=0
+  home=$(realpath -m "$config") where=$(realpath -m "$cwd")
+  mine=$(jq -r 'select(.host > 0) | .pid' "$file" 2>/dev/null)
+  taken=$(cd "$dir" && jq -r --arg s "$session" 'select(.host > 0 and .session != $s) | .pid' *.json 2>/dev/null)
+  free=()
+  for p in $(pgrep -x codex); do
+    args=$(tr '\0' '\n' < /proc/$p/cmdline 2>/dev/null) || continue
+    grep -qxE 'app-server|--no-daemon' <<<"$args" && continue
+    [ "$(realpath -m "/proc/$p/cwd")" = "$where" ] || continue
+    h=$(tr '\0' '\n' < /proc/$p/environ 2>/dev/null | sed -n 's/^CODEX_HOME=//p')
+    [ "$(realpath -m "${h:-$HOME/.codex}")" = "$home" ] || continue
+    if [ "$p" = "$mine" ]; then free=("$p"); break; fi
+    grep -qx "$p" <<<"$taken" || free+=("$p")
+  done
+  if [ ${#free[@]} = 1 ]; then pid=${free[0]}; pidstart=$(awk '{print $22}' /proc/$pid/stat 2>/dev/null || echo 0); fi
+fi
+
 started=$(jq -r '.started // empty' "$file" 2>/dev/null)
 now=$(date +%s)
 jq -n --arg session "$session" --arg agent "$agent" --arg state "$state" --arg project "$(basename "${cwd:-unknown}")" \
       --arg cwd "$cwd" --arg account "$account" --arg message "$message" \
-      --argjson pid "$pid" --argjson pidstart "$pidstart" --argjson updated "$now" --argjson started "${started:-$now}" \
+      --argjson pid "$pid" --argjson pidstart "$pidstart" --argjson host "$host" --argjson hoststart "$hoststart" \
+      --argjson updated "$now" --argjson started "${started:-$now}" \
       '{session: $session, agent: $agent, account: $account, state: $state, project: $project, cwd: $cwd,
-        message: $message, pid: $pid, pidstart: $pidstart, updated: $updated, started: $started}' > "$file.tmp" && mv "$file.tmp" "$file"
+        message: $message, pid: $pid, pidstart: $pidstart, updated: $updated, started: $started}
+       + if $host > 0 then {host: $host, hoststart: $hoststart} else {} end' > "$file.tmp" && mv "$file.tmp" "$file"
 # Codex reads Stop and Interrupt output as JSON: plain text or nothing is an invalid result
 [ "$agent" = codex ] && case "$event" in Stop|Interrupt) echo '{}' ;; esac
 exit 0

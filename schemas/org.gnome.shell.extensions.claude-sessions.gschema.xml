@@ -47,6 +47,12 @@
       <summary>Show each account's usage limits in the top bar, next to its light</summary>
       <description>The shortest and the longest window (such as 5h and weekly) as stacked bars that empty as they are used, as in the menu. The menu always shows them.</description>
     </key>
+    <key name="weekly-sections" type="i">
+      <range min="1" max="7"/>
+      <default>7</default>
+      <summary>Equal shares the weekly limit's bar is marked into</summary>
+      <description>Small marks on the weekly bar in the menu split it into this many equal shares (7: a day each), to see when a day uses more than its share. 1: no marks.</description>
+    </key>
     <key name="limits-interval" type="i">
       <range min="60" max="3600"/>
       <default>120</default>

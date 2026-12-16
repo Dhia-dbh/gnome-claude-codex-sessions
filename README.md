@@ -27,7 +27,8 @@ across several accounts of each at once.
   account (work, personal, …). The colours mean the same thing for both.
 - **Usage limits per account.** Bars that empty as the 5-hour and weekly limits are used, with the time
   until each resets, under every account in the menu, and (optional) stacked after its light in the top
-  bar. Only accounts with open sessions show them. A button by each account checks them now, and a switch
+  bar. In the menu, small marks split the weekly bar into a share per day (1 to 7 shares, in the settings), so a day
+  that eats more than its share shows. Only accounts with open sessions show them. A button by each account checks them now, and a switch
   in the menu checks them on a timer (every 15 minutes by default).
 - **Resume after a usage limit.** A session stopped by its limit can carry on by itself once the limit
   resets: its hook wakes it, or `continue` is typed in its terminal. On for every session in the settings,
@@ -60,7 +61,7 @@ across several accounts of each at once.
 | **Version** | 1.2.0 ([changelog](https://github.com/Dhia-dbh/gnome-claude-codex-sessions/releases)) |
 | **GNOME Shell** | 42 (tested on Pop!_OS 22.04, X11) |
 | **Claude Code** | with hooks (`StopFailure` for the usage-limit light and resuming) |
-| **Codex CLI** | optional, with hooks (on by default; trust them once with `/hooks`) |
+| **Codex CLI** | optional, with hooks (on by default; trust them once with `/hooks`); tested with 0.136 to 0.177 |
 | **Tools** | `jq`, `curl`, `glib-compile-schemas` |
 | **License** | MIT |
 
@@ -99,16 +100,46 @@ See [docs/installation.md](docs/installation.md) for manual setup and uninstalli
 
 ## Multiple accounts
 
-Each Claude account is a separate config directory, selected with `CLAUDE_CONFIG_DIR`. The extension
-names each account after its directory: `~/.claude-work` → **work**, `~/.claude` → **default**.
+Each account gets its own directory: `~/.claude-<name>` for Claude Code, `~/.codex-<name>` for Codex.
+The extension shows `<name>` as the account. Plain `claude` and `codex` use `~/.claude` and `~/.codex`
+(**default**). Replace `work` and `personal` below with your own names.
+
+**1. Create one directory per account:**
 
 ```sh
-alias claude-work='CLAUDE_CONFIG_DIR=~/.claude-work claude'
-alias claude-personal='CLAUDE_CONFIG_DIR=~/.claude-personal claude'
+mkdir -p ~/.claude-work ~/.claude-personal ~/.codex-work ~/.codex-personal
 ```
 
-Name the directories `~/.claude-<name>` and make sure the hook is in each one's `settings.json`.
-Codex works the same way with `CODEX_HOME`: `~/.codex` → **default**, `~/.codex-work` → **work**.
+**2. Add an alias per account** to `~/.zshrc` (bash: `~/.bashrc`), then reload it:
+
+```sh
+cat >> ~/.zshrc <<'EOF'
+alias claude-work='CLAUDE_CONFIG_DIR=~/.claude-work claude'
+alias claude-personal='CLAUDE_CONFIG_DIR=~/.claude-personal claude'
+alias codex-work='CODEX_HOME=~/.codex-work codex'
+alias codex-personal='CODEX_HOME=~/.codex-personal codex'
+EOF
+source ~/.zshrc
+```
+
+**3. Add the hooks to the new directories** (safe to run again whenever you add an account):
+
+```sh
+bash ~/.local/share/gnome-shell/extensions/claude-sessions@dhia.local/install.sh
+```
+
+**4. Sign in to each account, and trust the hooks in each Codex account:**
+
+```sh
+claude-work            # sign in when asked (or type /login)
+claude-personal
+codex-work login
+codex-work             # trust the hooks when asked (or type /hooks)
+codex-personal login
+codex-personal
+```
+
+Always start sessions with these aliases. A session started without its variable counts as **default**.
 [docs/accounts.md](docs/accounts.md) explains the detection in full.
 
 ## Settings

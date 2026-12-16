@@ -30,6 +30,19 @@ account id (see [accounts.md](accounts.md)), the state, the project (the working
 waiting message, and the pid and start time of the `claude` or `codex` process. The hook finds that
 process by walking up its own parent processes.
 
+Recent Codex versions (0.167 does; 0.144 and older run the session in the terminal's own `codex`) run
+their threads in a shared daemon, `codex app-server --managed-daemon`, that the first `codex` starts, and
+that keeps running after the terminals close. An editor's own `codex app-server` is not a daemon: it ends
+with the editor, so the hook treats it like a terminal's `codex`. The hooks run under the daemon. So for a Codex thread, the
+hook records the daemon as the session's *host* (`host`, `hoststart`). It also looks for the terminal's
+`codex` process: one with the same Codex home and working directory that no other session has claimed. A
+process the session already had stays its own. When more than one terminal fits, or none does, the pid is 0.
+Then clicking the session can't raise its terminal, and resuming can't type into it.
+
+Codex also runs a background agent of its own after some sessions start: the memories agent, in
+`$CODEX_HOME/memories`. It keeps no transcript and never sends `Stop` or `SessionEnd`. The hook skips every
+Codex thread without a transcript, so these agents don't show.
+
 ## The extension (`extension.js`)
 
 - **Watching.** A `Gio.FileMonitor` on the status directory triggers a refresh, so a state change
@@ -38,6 +51,11 @@ process by walking up its own parent processes.
   reports:
   - A session whose process no longer exists has crashed or been killed. The extension deletes its file.
     The pid's start time is checked too, because pids get reused.
+  - A Codex thread hosted by the daemon is gone once the daemon no longer has it loaded (its transcript
+    and writer lock are no longer open in `/proc/<daemon>/fd`), or once its terminal's `codex` exits. When
+    the hook found the terminal, closing it removes the session at once. Otherwise the session goes when
+    the daemon unloads the thread, about a minute after its last terminal closes. Codex then also sends
+    `SessionEnd`. Resuming a thread keeps its id, so it is still one session.
   - A done or idle Claude session that still has a Monitor script running shows as *monitor* (purple). If it has
     a background Bash command, it shows as *shell* (blue). The extension finds these by looking for
     `shell-snapshots` child processes of `claude` in `/proc`. A Monitor's stdout is a socket.
@@ -97,6 +115,9 @@ A window whose reset time has passed counts as unused until new values arrive. L
 accounts with open sessions: in the menu, a bar per window under the account; in the top bar (Settings →
 Show usage limits in the top bar), the shortest and longest window (5h over weekly) stacked after the
 account's light. A bar empties as the limit is used; it is white, and amber with 20 % or less left.
+The weekly bar in the menu has small marks splitting it into equal shares (Settings → Sections on the weekly bar,
+7 by default: a day each), half as tall as the bar so they don't cut it in two. If a day's use takes the
+fill back past more than one mark, that day used more than its share of the week.
 
 ## Resuming after a usage limit
 
