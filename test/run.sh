@@ -34,7 +34,7 @@ one() {
   tag=claude-sessions-test:$name
   rm -rf "$out"; mkdir -p "$out"; chmod 777 "$out"
   if ! docker image inspect "$tag" >/dev/null 2>&1; then
-    docker build -q -t "$tag" --build-arg BASE="$image" -f "test/images/$family.Dockerfile" test/images > "$out/image.log" 2>&1 \
+    docker build --progress=plain -t "$tag" --build-arg BASE="$image" -f "test/images/$family.Dockerfile" test/images > "$out/image.log" 2>&1 \
       || { echo "image build failed" > "$out/failed"; echo "$name: image build failed"; return; }
   fi
   timeout 300 docker run --rm --network none -v "$repo:/ext:ro" -v "$out:/results" "$tag" > "$out/run.log" 2>&1
