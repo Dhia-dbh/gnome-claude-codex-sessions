@@ -11,9 +11,10 @@ cd ~/src/gnome-claude-codex-sessions
 
 The script:
 
-1. links the checkout to `~/.local/share/gnome-shell/extensions/claude-sessions@dhia.local`;
+1. builds the extension (`tools/build.py`: `build/45` for GNOME 45 and later, `build/42` for GNOME 42 to 44) and
+   links the build for your GNOME Shell to `~/.local/share/gnome-shell/extensions/claude-sessions@dhia.local`;
 2. links `bin/claude-status-hook`, `bin/claude-status-line` and `bin/claude-resume` to `~/.local/bin/`;
-3. compiles `schemas/`;
+3. compiles the build's `schemas/`;
 4. adds the hook to each Claude account's `settings.json` and each Codex home's `hooks.json`. Any
    earlier entries for the hook are replaced, so running it again is safe. Your other hooks are not
    changed. Each Claude account also gets `claude-resume` as a second `StopFailure` hook, which resumes
@@ -38,11 +39,13 @@ the hooks.
 
 ## From a release zip
 
-Download `claude-sessions@dhia.local.shell-extension.zip` from the
-[releases page](https://github.com/Dhia-dbh/gnome-claude-codex-sessions/releases), then:
+Download the zip for your GNOME Shell from the
+[releases page](https://github.com/Dhia-dbh/gnome-claude-codex-sessions/releases):
+`claude-sessions@dhia.local.gnome45-51.shell-extension.zip` for GNOME 45 and later, or
+`claude-sessions@dhia.local.gnome42-44.shell-extension.zip` for GNOME 42 to 44. Then:
 
 ```sh
-gnome-extensions install claude-sessions@dhia.local.shell-extension.zip
+gnome-extensions install claude-sessions@dhia.local.gnome45-51.shell-extension.zip
 bash ~/.local/share/gnome-shell/extensions/claude-sessions@dhia.local/install.sh
 ```
 
@@ -52,11 +55,11 @@ the extension as above.
 ## Manually
 
 ```sh
-ln -s ~/src/gnome-claude-codex-sessions ~/.local/share/gnome-shell/extensions/claude-sessions@dhia.local
+python3 ~/src/gnome-claude-codex-sessions/tools/build.py   # build/45 for GNOME 45 and later, build/42 for 42 to 44
+ln -s ~/src/gnome-claude-codex-sessions/build/45 ~/.local/share/gnome-shell/extensions/claude-sessions@dhia.local
 ln -s ~/src/gnome-claude-codex-sessions/bin/claude-status-hook ~/.local/bin/claude-status-hook
 ln -s ~/src/gnome-claude-codex-sessions/bin/claude-status-line ~/.local/bin/claude-status-line
 ln -s ~/src/gnome-claude-codex-sessions/bin/claude-resume ~/.local/bin/claude-resume
-glib-compile-schemas ~/src/gnome-claude-codex-sessions/schemas
 ```
 
 Then add the hook to the `settings.json` of each account (`~/.claude/settings.json`, or
@@ -146,4 +149,6 @@ git tag v1.1.0 && git push origin main v1.1.0
 ```
 
 The Release workflow (`.github/workflows/release.yml`) checks that the tag is on `main` and matches
-`version-name`, builds the extension zip and publishes the GitHub release.
+`version-name`, builds the two extension zips (`tools/build.py`: GNOME 45 and later, GNOME 42 to 44) and
+publishes the GitHub release. Upload both to extensions.gnome.org as well: it serves each GNOME Shell the zip
+that lists its version.

@@ -4,9 +4,10 @@
 
 [![Release](https://img.shields.io/github/v/release/Dhia-dbh/gnome-claude-codex-sessions?sort=semver&color=d97757)](https://github.com/Dhia-dbh/gnome-claude-codex-sessions/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-2ec27e)](LICENSE)
-[![GNOME Shell 42](https://img.shields.io/badge/GNOME%20Shell-42-4a86cf?logo=gnome&logoColor=white)](https://extensions.gnome.org/)
+[![GNOME Shell 42–51](https://img.shields.io/badge/GNOME%20Shell-42–51-4a86cf?logo=gnome&logoColor=white)](https://extensions.gnome.org/)
 [![Claude Code](https://img.shields.io/badge/Claude%20Code-hooks-d97757)](https://docs.claude.com/en/docs/claude-code/hooks)
 [![Release workflow](https://img.shields.io/github/actions/workflow/status/Dhia-dbh/gnome-claude-codex-sessions/release.yml?label=build)](https://github.com/Dhia-dbh/gnome-claude-codex-sessions/actions/workflows/release.yml)
+[![Tests on GNOME 42–51](https://img.shields.io/github/actions/workflow/status/Dhia-dbh/gnome-claude-codex-sessions/test.yml?label=GNOME%2042%E2%80%9351%20tests)](https://github.com/Dhia-dbh/gnome-claude-codex-sessions/actions/workflows/test.yml)
 
 </div>
 
@@ -14,7 +15,8 @@
 
 A GNOME Shell extension that shows what every [Claude Code](https://claude.com/claude-code) and
 [Codex](https://developers.openai.com/codex) session on your computer is doing, right in the top bar —
-across several accounts of each at once.
+across several accounts of each at once. It runs on GNOME Shell 42 to 51, on X11 and Wayland, so on
+Ubuntu, Debian, Fedora, Arch and the other distributions that ship GNOME.
 
 <p align="center">
   <img src="docs/screenshots/menu.png" alt="The menu: sessions grouped by account, with state, age and a mute toggle" width="500">
@@ -59,7 +61,7 @@ across several accounts of each at once.
 | | |
 |---|---|
 | **Version** | 1.2.0 ([changelog](https://github.com/Dhia-dbh/gnome-claude-codex-sessions/releases)) |
-| **GNOME Shell** | 42 (tested on Pop!_OS 22.04, X11) |
+| **GNOME Shell** | 42 to 51, on X11 and Wayland ([tested on](docs/testing.md) Ubuntu, Debian, Fedora and Arch) |
 | **Claude Code** | with hooks (`StopFailure` for the usage-limit light and resuming) |
 | **Codex CLI** | optional, with hooks (on by default; trust them once with `/hooks`); tested with 0.136 to 0.177 |
 | **Tools** | `jq`, `curl`, `glib-compile-schemas` |
@@ -69,12 +71,45 @@ The project was called *Claude Sessions* until it learned about Codex. Its exten
 (`claude-sessions@dhia.local`), settings schema and cache directory keep that name, so existing installs
 and settings carry on unchanged.
 
+## Supported GNOME versions and distributions
+
+Any distribution with GNOME Shell 42 or later works. The extension is tested on each GNOME Shell release
+from 42 to 51, each on a distribution that ships it, by running that distribution's own GNOME Shell with the
+extension in a container ([how](docs/testing.md)):
+
+| GNOME Shell | Tested on | Also covers | Zip to install |
+|---|---|---|---|
+| 42 | Ubuntu 22.04 | Pop!_OS 22.04 | `gnome42-44` |
+| 43 | Debian 12 | | `gnome42-44` |
+| 44 | Fedora 38 | | `gnome42-44` |
+| 45 | Fedora 39 | | `gnome45-51` |
+| 46 | Ubuntu 24.04 LTS | | `gnome45-51` |
+| 47 | Fedora 41 | | `gnome45-51` |
+| 48 | Debian 13 | Fedora 42 | `gnome45-51` |
+| 49 | Fedora 43 | Ubuntu 25.10 | `gnome45-51` |
+| 50 | Fedora 44, Ubuntu 26.04 LTS | | `gnome45-51` |
+| 51 | Arch Linux | Manjaro, EndeavourOS (rolling releases follow the newest GNOME) | `gnome45-51` |
+
+Check yours with `gnome-shell --version`. Installing from a clone with `install.sh` picks the right build by
+itself.
+
+Both X11 and Wayland sessions are supported. Clicking a session to bring up its terminal and typing `continue`
+when a limit resets act on real terminal windows, which the container tests can't open: these were tried on
+GNOME 42 (X11).
+
+**Other desktops** (KDE Plasma, COSMIC (Pop!_OS 24.04), Xfce, Cinnamon (Linux Mint), Hyprland, Sway) don't
+run GNOME Shell extensions, so the top-bar lights aren't available there. The hooks in `bin/` work on any desktop and write plain JSON files
+to `~/.cache/claude-status/`, which another front end could show.
+
 ## Install
 
-Grab the zip from the [latest release](https://github.com/Dhia-dbh/gnome-claude-codex-sessions/releases/latest):
+Grab the zip for your GNOME Shell (`gnome-shell --version`) from the
+[latest release](https://github.com/Dhia-dbh/gnome-claude-codex-sessions/releases/latest):
+`…gnome45-51…` for GNOME 45 and later (Ubuntu 24.04 and later, Debian 13, Fedora 39 and later, Arch), or
+`…gnome42-44…` for GNOME 42 to 44 (Ubuntu 22.04, Pop!_OS 22.04, Debian 12, Fedora 36 to 38).
 
 ```sh
-gnome-extensions install claude-sessions@dhia.local.shell-extension.zip
+gnome-extensions install claude-sessions@dhia.local.gnome45-51.shell-extension.zip
 bash ~/.local/share/gnome-shell/extensions/claude-sessions@dhia.local/install.sh
 ```
 
@@ -86,7 +121,7 @@ cd ~/src/gnome-claude-codex-sessions
 ./install.sh
 ```
 
-`install.sh` links the extension and the hook into place, compiles the settings schema, and adds the
+`install.sh` builds the extension for your GNOME Shell (`tools/build.py`), links it and the hook into place, and adds the
 hook to the `settings.json` of every Claude account (`~/.claude` and `~/.claude-*`) and to the
 `hooks.json` of every Codex home (`~/.codex` and `~/.codex-*`) it finds. In Codex, run `/hooks` once and
 trust the new hooks: Codex skips hooks you haven't reviewed. Then
@@ -155,6 +190,7 @@ Open them from the menu (**Settings…**), by right-clicking the indicator, or w
 ## Documentation
 
 - [Installation](docs/installation.md)
+- [Testing on every GNOME Shell](docs/testing.md)
 - [Accounts: how they are detected](docs/accounts.md)
 - [Settings](docs/settings.md)
 - [How it works](docs/how-it-works.md)

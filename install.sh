@@ -17,18 +17,40 @@ hook="$HOME/.local/bin/claude-status-hook"
 line="$HOME/.local/bin/claude-status-line"
 resume="$HOME/.local/bin/claude-resume"
 
-command -v jq >/dev/null || { echo "jq is required (sudo apt install jq)" >&2; exit 1; }
+need() {   # a command the extension needs, and its package on the usual distributions
+  command -v "$1" >/dev/null && return
+  echo "$1 is required. Install it with your package manager:" >&2
+  echo "  Debian, Ubuntu: sudo apt install $2   Fedora: sudo dnf install $3   Arch: sudo pacman -S $4" >&2
+  exit 1
+}
+need jq jq jq jq
+need glib-compile-schemas libglib2.0-bin glib2 glib2
 
 mkdir -p "$(dirname "$ext")" "$(dirname "$hook")"
-# installed from the release zip, the checkout already is the extension dir
-[ "$repo" = "$(cd "$ext" 2>/dev/null && pwd -P)" ] || ln -sfn "$repo" "$ext"
-ln -sf "$repo/bin/claude-status-hook" "$hook"
-ln -sf "$repo/bin/claude-status-line" "$line"
-ln -sf "$repo/bin/claude-resume" "$resume"
-chmod +x "$repo/bin/claude-status-hook" "$repo/bin/claude-status-line" "$repo/bin/claude-resume" \
-  "$repo/bin/claude-limits" "$repo/bin/codex-limits"
-glib-compile-schemas "$repo/schemas"
-echo "linked $ext, $hook, $line and $resume"
+if [ -f "$repo/tools/build.py" ]; then
+  # a checkout: build for this GNOME Shell (ES modules from GNOME 45 on, legacy imports before) and link that build
+  need python3 python3 python3 python
+  major=$(gnome-shell --version 2>/dev/null | grep -oE '[0-9]+' | head -1 || true)
+  [ -n "$major" ] || { echo "GNOME Shell not found: this extension runs in GNOME Shell 42 or later" >&2; exit 1; }
+  [ "$major" -ge 42 ] || { echo "GNOME Shell $major is too old: this extension needs 42 or later" >&2; exit 1; }
+  if [ "$major" -ge 45 ]; then variant=45; else variant=42; fi
+  python3 "$repo/tools/build.py" --no-zip >/dev/null
+  built="$repo/build/$variant"
+  [ -L "$ext" ] || [ ! -e "$ext" ] || { echo "$ext exists and is not a link: move it away first" >&2; exit 1; }
+  ln -sfn "$built" "$ext"
+  echo "linked $ext to the build for GNOME $major"
+  bindir="$repo/bin"   # the hooks run from the checkout, so editing them needs no rebuild
+else
+  # installed from a release zip: this directory already is the extension, built for its GNOME versions
+  glib-compile-schemas "$repo/schemas"
+  bindir="$repo/bin"
+fi
+ln -sf "$bindir/claude-status-hook" "$hook"
+ln -sf "$bindir/claude-status-line" "$line"
+ln -sf "$bindir/claude-resume" "$resume"
+chmod +x "$bindir/claude-status-hook" "$bindir/claude-status-line" "$bindir/claude-resume" \
+  "$bindir/claude-limits" "$bindir/codex-limits"
+echo "linked $hook, $line and $resume"
 
 if [ $# -gt 0 ]; then configs=("$@"); else
   configs=()

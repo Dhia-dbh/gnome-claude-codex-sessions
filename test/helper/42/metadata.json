@@ -1,0 +1,10 @@
+{
+  "uuid": "test-helper@local",
+  "name": "Test helper",
+  "description": "Screenshots and menus for the tests",
+  "shell-version": [
+    "42",
+    "43",
+    "44"
+  ]
+}

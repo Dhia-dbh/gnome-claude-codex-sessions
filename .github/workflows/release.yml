@@ -1,5 +1,6 @@
 # Builds a release when a version tag (v1.2.3) is pushed for a commit on main: checks the tag matches
-# version-name in metadata.json, packs the extension zip and publishes it as a GitHub release.
+# version-name in metadata.json, builds the extension zips (GNOME 45 and later, GNOME 42-44) and publishes them
+# as a GitHub release.
 name: Release
 
 on:
@@ -25,16 +26,14 @@ jobs:
           [ "v$version" = "$GITHUB_REF_NAME" ] \
             || { echo "::error::tag $GITHUB_REF_NAME but metadata.json version-name is $version"; exit 1; }
 
-      - name: Build the extension zip
+      - name: Build the extension zips
+        # one for GNOME 45 and later (ES modules), one for GNOME 42-44 (legacy imports): tools/build.py
         run: |
-          sudo apt-get install -y --no-install-recommends libglib2.0-bin zip
-          glib-compile-schemas schemas
-          uuid=$(jq -r .uuid metadata.json)
-          zip -r "$uuid.shell-extension.zip" metadata.json extension.js prefs.js stylesheet.css \
-            schemas bin install.sh LICENSE README.md
-          echo "ZIP=$uuid.shell-extension.zip" >> "$GITHUB_ENV"
+          sudo apt-get install -y --no-install-recommends libglib2.0-bin
+          python3 tools/build.py
+          ls dist
 
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" "$ZIP" --title "Claude & Codex Sessions $GITHUB_REF_NAME" --generate-notes --verify-tag
+        run: gh release create "$GITHUB_REF_NAME" dist/*.zip --title "Claude & Codex Sessions $GITHUB_REF_NAME" --generate-notes --verify-tag

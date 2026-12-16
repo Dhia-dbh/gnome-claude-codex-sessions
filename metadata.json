@@ -3,7 +3,16 @@
   "name": "Claude & Codex Sessions",
   "description": "Top-bar lights for every Claude Code and Codex session on this computer, grouped by agent and account, with per-session mute and a settings window (from ~/.cache/claude-status, written by Claude Code and Codex hooks). Click a session to raise its terminal.",
   "shell-version": [
-    "42"
+    "42",
+    "43",
+    "44",
+    "45",
+    "46",
+    "47",
+    "48",
+    "49",
+    "50",
+    "51"
   ],
   "version": 8,
   "settings-schema": "org.gnome.shell.extensions.claude-sessions",

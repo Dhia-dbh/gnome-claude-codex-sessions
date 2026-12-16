@@ -1,16 +1,18 @@
-/* Claude & Codex Sessions: settings window (GNOME 42, GTK 4 + libadwaita), in three pages: Settings, Colours (what
+/* Claude & Codex Sessions: settings window (GNOME 42 to 49 and later, GTK 4 + libadwaita; an ES module, built for 42-44 by tools/build.py), in three pages: Settings, Colours (what
  * the lights, marks, bars and buttons mean) and About. It opens on the page the extension's menu asks for in
  * prefs-page. Every setting row is bound straight to its GSettings key, so changes apply to the top bar as soon as
  * they are made. Accounts are the config dirs found in ~ (~/.claude -> default, ~/.claude-<id> -> <id>, and the
  * same for ~/.codex, as bin/claude-status-hook names them) plus any account a status file or the saved order
  * mentions. They are saved under extension.js's accountKey(): the bare id for Claude, codex:<id> for Codex. */
 
-const { Adw, Gdk, Gio, GLib, Gtk } = imports.gi;
-const ExtensionUtils = imports.misc.extensionUtils;
-const Me = ExtensionUtils.getCurrentExtension();
-
-function init() {
-}
+// @compat-begin: tools/build.py replaces this block for GNOME 42-44
+import Adw from 'gi://Adw';
+import Gdk from 'gi://Gdk';
+import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
+import Gtk from 'gi://Gtk';
+import { ExtensionPreferences } from 'resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js';
+// @compat-end
 
 function switchRow(settings, key, title, subtitle) {
     const row = new Adw.ActionRow({ title, subtitle: subtitle || '' });
@@ -330,13 +332,31 @@ function coloursPage(settings) {
 function linkRow(window, title, subtitle, uri) {
     const row = new Adw.ActionRow({ title, subtitle, activatable: true, tooltip_text: uri });
     row.add_suffix(new Gtk.Image({ icon_name: 'web-browser-symbolic' }));
-    row.connect('activated', () => Gtk.show_uri(window, uri, Gdk.CURRENT_TIME));
+    row.connect('activated', () => openUri(window, uri));
     return row;
 }
 
-function aboutPage(window) {
+// Gtk.UriLauncher from GTK 4.10 on (Gtk.show_uri is deprecated there), Gtk.show_uri before
+function openUri(window, uri) {
+    if (Gtk.UriLauncher)
+        new Gtk.UriLauncher({ uri }).launch(window, null, null);
+    else
+        Gtk.show_uri(window, uri, Gdk.CURRENT_TIME);
+}
+
+// CSS from a string: load_from_string from GTK 4.12, load_from_data(text, length) from 4.10, load_from_data(text)
+// before
+function loadCss(provider, css) {
+    if (provider.load_from_string)
+        provider.load_from_string(css);
+    else if (Gtk.get_major_version() > 4 || Gtk.get_minor_version() >= 10)
+        provider.load_from_data(css, -1);
+    else
+        provider.load_from_data(css);
+}
+
+function aboutPage(window, meta) {
     const page = new Adw.PreferencesPage({ name: 'about', title: 'About', icon_name: 'help-about-symbolic' });
-    const meta = Me.metadata;
 
     const intro = new Adw.PreferencesGroup();
     const box = new Gtk.Box({ orientation: Gtk.Orientation.VERTICAL, spacing: 6, margin_top: 12, margin_bottom: 6 });
@@ -363,23 +383,25 @@ function aboutPage(window) {
     return page;
 }
 
-function fillPreferencesWindow(window) {
-    const settings = ExtensionUtils.getSettings();
-    const provider = new Gtk.CssProvider();
-    provider.load_from_data(CSS);
-    Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION);
-    const pages = { general: generalPage(settings), colours: coloursPage(settings), about: aboutPage(window) };
-    Object.values(pages).forEach(page => window.add(page));
-    // the page the extension's menu asks for: now, and again while the window stays open
-    const show = () => {
-        const page = pages[settings.get_string('prefs-page')];
-        if (!page)
-            return;
-        window.visible_page = page;
-        settings.reset('prefs-page');
-    };
-    show();
-    const id = settings.connect('changed::prefs-page', show);
-    window.connect('close-request', () => settings.disconnect(id));
-    window.set_default_size(520, 680);
+export default class ClaudeSessionsPreferences extends ExtensionPreferences {
+    fillPreferencesWindow(window) {
+        const settings = this.getSettings();
+        const provider = new Gtk.CssProvider();
+        loadCss(provider, CSS);
+        Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION);
+        const pages = { general: generalPage(settings), colours: coloursPage(settings), about: aboutPage(window, this.metadata) };
+        Object.values(pages).forEach(page => window.add(page));
+        // the page the extension's menu asks for: now, and again while the window stays open
+        const show = () => {
+            const page = pages[settings.get_string('prefs-page')];
+            if (!page)
+                return;
+            window.visible_page = page;
+            settings.reset('prefs-page');
+        };
+        show();
+        const id = settings.connect('changed::prefs-page', show);
+        window.connect('close-request', () => settings.disconnect(id));
+        window.set_default_size(520, 680);
+    }
 }

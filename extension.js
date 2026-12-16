@@ -29,16 +29,25 @@
  * (bin/claude-resume again) wakes it, and the extension types `continue` in the terminal of any other.
  * The menu fits in half the screen: each account's sessions scroll within an equal share of it, the whole list
  * scrolls past that, and the footer stays put. A right click on the indicator opens the settings window's pages.
- * GNOME Shell 42 (legacy imports).
+ * GNOME Shell 42 to 49 and later. Written as an ES module (GNOME 45 on); tools/build.py makes the build for 42-44
+ * from it, swapping the block between the compat markers for legacy imports and adding init(). What changed in
+ * between is kept to a few helpers below (vbox, setScrollChild, inputBackend) and ensureVisible.
  */
 
-const { GLib, Gio, St, Clutter, Meta } = imports.gi;
-const Main = imports.ui.main;
-const PanelMenu = imports.ui.panelMenu;
-const PopupMenu = imports.ui.popupMenu;
-const Util = imports.misc.util;
-const ExtensionUtils = imports.misc.extensionUtils;
-const Me = ExtensionUtils.getCurrentExtension();
+// @compat-begin: tools/build.py replaces this block for GNOME 42-44
+import Clutter from 'gi://Clutter';
+import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
+import Meta from 'gi://Meta';
+import St from 'gi://St';
+import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
+import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
+import { ensureActorVisibleInScrollView as ensureVisible } from 'resource:///org/gnome/shell/misc/animationUtils.js';
+import { Extension } from 'resource:///org/gnome/shell/extensions/extension.js';
+// @compat-end
+
+let extension = null;   // this extension while it is enabled: its path, settings and preferences
 
 const STALE = 12 * 3600;   // sessions whose process could not be found: hidden after this long
 const DIR = GLib.build_filenamev([GLib.get_user_cache_dir(), 'claude-status']);
@@ -260,7 +269,7 @@ function cancelPlan(session) {
 }
 
 function script(name) {
-    return GLib.build_filenamev([Me.path, 'bin', name]);
+    return GLib.build_filenamev([extension.path, 'bin', name]);
 }
 
 // An account's config dir: the one its sessions run with (CLAUDE_CONFIG_DIR, CODEX_HOME), else ~/.<agent>-<id>
@@ -306,7 +315,7 @@ function run(argv) {
 // the settings window (prefs.js), on one of its pages
 function openPrefs(settings, page) {
     settings.set_string('prefs-page', page);
-    ExtensionUtils.openPrefs();
+    extension.openPreferences();
 }
 
 function setMuted(session, muted) {
@@ -452,6 +461,30 @@ function esc(text) {
     return GLib.markup_escape_text(text || '', -1);
 }
 
+// A vertical box: St.BoxLayout's `vertical` gave way to `orientation` in GNOME 48
+function vbox(params) {
+    const box = new St.BoxLayout(params);
+    if (box.orientation !== undefined)
+        box.orientation = Clutter.Orientation.VERTICAL;
+    else
+        box.vertical = true;
+    return box;
+}
+
+// a scroll view's content: added as an actor up to GNOME 45, its child from 46 (Clutter.Container is gone)
+function setScrollChild(view, child) {
+    if (typeof view.add_actor === 'function')
+        view.add_actor(child);
+    else
+        view.set_child(child);
+}
+
+// the backend to make a virtual keyboard on: the stage's context's from GNOME 47 (Clutter.get_default_backend is
+// deprecated there), the default one before
+function inputBackend() {
+    return global.stage.context?.get_backend?.() ?? Clutter.get_default_backend();
+}
+
 function light(state) {
     return new St.Widget({ style_class: `claude-light claude-${state}`, y_align: Clutter.ActorAlign.CENTER });
 }
@@ -513,7 +546,7 @@ class ScrollSection extends PopupMenu.PopupMenuSection {
     constructor() {
         super();
         this.actor = new St.ScrollView({ hscrollbar_policy: St.PolicyType.NEVER, vscrollbar_policy: St.PolicyType.NEVER });
-        this.actor.add_actor(this.box);
+        setScrollChild(this.actor, this.box);
         this.actor._delegate = this;
     }
 
@@ -559,7 +592,7 @@ class Indicator {
         for (const [label, page] of PAGES)
             this.pages.addAction(label, () => openPrefs(settings, page));
         unhighlightOnLeave(this.pages);
-        Main.uiGroup.add_actor(this.pages.actor);
+        Main.uiGroup.add_child(this.pages.actor);
         this.pages.actor.hide();
         // while one of the two is open it holds the pointer, and a click on the button would only close it: the
         // other button opens the other menu instead. Ahead of the managers' handlers, which close on any click.
@@ -825,7 +858,7 @@ class Indicator {
             giveBack();
             return 'busy';
         }
-        const keyboard = Clutter.get_default_backend().get_default_seat().create_virtual_device(Clutter.InputDeviceType.KEYBOARD_DEVICE);
+        const keyboard = inputBackend().get_default_seat().create_virtual_device(Clutter.InputDeviceType.KEYBOARD_DEVICE);
         const press = keyval => {
             const time = GLib.get_monotonic_time();
             keyboard.notify_keyval(time, keyval, Clutter.KeyState.PRESSED);
@@ -972,7 +1005,7 @@ class Indicator {
                     // the shortest and the longest window, stacked: 5h over weekly
                     const windows = limits.get(`${agent}/${account}`)?.windows || [];
                     if (showLimits && windows.length) {
-                        const bars = new St.BoxLayout({ vertical: true, style_class: 'claude-bars', y_align: Clutter.ActorAlign.CENTER });
+                        const bars = vbox({ style_class: 'claude-bars', y_align: Clutter.ActorAlign.CENTER });
                         for (const w of windows.length > 1 ? [windows[0], windows[windows.length - 1]] : windows)
                             bars.add_child(bar(w.left, PANEL_BAR));
                         box.add_child(bars);
@@ -1035,8 +1068,8 @@ class Indicator {
                     list.addMenuItem(item);
                     // keyboard focus brings a session into view, in its account's list and in the whole menu
                     item.connect('key-focus-in', () => {
-                        Util.ensureActorVisibleInScrollView(list.actor, item);
-                        Util.ensureActorVisibleInScrollView(this.section.actor, item);
+                        ensureVisible(list.actor, item);
+                        ensureVisible(this.section.actor, item);
                     });
                 }
                 this.blocks.push({ fixed, list });
@@ -1200,27 +1233,25 @@ class Indicator {
     }
 }
 
-let indicator = null;
-let settings = null;
 let pagesManager = null;   // kept for the shell's life: a PopupMenuManager never lets go of the stage
-let boxId = null;
 
-function init() {
-}
+export default class ClaudeSessionsExtension extends Extension {
+    enable() {
+        extension = this;
+        this.settings = this.getSettings();
+        this.indicator = new Indicator(this.settings);
+        // moving to another part of the top bar means re-adding the button there
+        this.boxId = this.settings.connect('changed::panel-box', () => {
+            this.indicator.destroy();
+            this.indicator = new Indicator(this.settings);
+        });
+    }
 
-function enable() {
-    settings = ExtensionUtils.getSettings();
-    indicator = new Indicator(settings);
-    // moving to another part of the top bar means re-adding the button there
-    boxId = settings.connect('changed::panel-box', () => {
-        indicator.destroy();
-        indicator = new Indicator(settings);
-    });
-}
-
-function disable() {
-    settings?.disconnect(boxId);
-    indicator?.destroy();
-    indicator = null;
-    settings = null;
+    disable() {
+        this.settings?.disconnect(this.boxId);
+        this.indicator?.destroy();
+        this.indicator = null;
+        this.settings = null;
+        extension = null;
+    }
 }

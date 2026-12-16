@@ -1,0 +1,34 @@
+# Tests the extension on every GNOME Shell it supports (42 to the newest), each in a container of a distribution
+# that ships it, with GNOME Shell running headless: test/run.sh. Each target's screenshots and logs are kept as an
+# artifact.
+name: Test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  gnome:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [ubuntu-22.04, debian-12, fedora-38, fedora-39, ubuntu-24.04, fedora-41, debian-13, fedora-43,
+                 fedora-44, ubuntu-26.04, archlinux]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run GNOME Shell with the extension
+        run: |
+          sudo apt-get install -y --no-install-recommends libglib2.0-bin python3-pil
+          bash test/run.sh ${{ matrix.target }}
+          grep -q '| ✅ |$' test/results/summary.md
+
+      - name: Keep the screenshots and logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.target }}
+          path: test/results/

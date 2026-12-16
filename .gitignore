@@ -1,2 +1,6 @@
 schemas/gschemas.compiled
 .fuse_hidden*
+build/
+dist/
+test/results/
+.playwright-mcp/
