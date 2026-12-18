@@ -1,7 +1,7 @@
 # Settings
 
 Open the settings from the indicator menu (**Settings…**), by right-clicking the indicator, or with
-`gnome-extensions prefs claude-sessions@dhia.local`. Changes apply immediately.
+`gnome-extensions prefs claude-sessions@dhia-dbh.github.io`. Changes apply immediately.
 
 The window has three pages, and the right-click menu opens each one directly:
 
@@ -49,7 +49,7 @@ All options are GSettings keys under `org.gnome.shell.extensions.claude-sessions
 from a script:
 
 ```sh
-schemas=~/.local/share/gnome-shell/extensions/claude-sessions@dhia.local/schemas
+schemas=~/.local/share/gnome-shell/extensions/claude-sessions@dhia-dbh.github.io/schemas
 gsettings --schemadir $schemas set org.gnome.shell.extensions.claude-sessions account-order "['work', 'personal']"
 gsettings --schemadir $schemas set org.gnome.shell.extensions.claude-sessions account-names "{'work': 'Company', 'codex:work': 'Company'}"
 ```

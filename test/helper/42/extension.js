@@ -4,7 +4,7 @@ const { Gio, GLib, Shell } = imports.gi;
 const Main = imports.ui.main;
 
 const DIR = '/tmp/helper';
-const UUID = 'claude-sessions@dhia.local';
+const UUID = 'claude-sessions@dhia-dbh.github.io';
 
 function write(name, text) {
     GLib.file_set_contents(`${DIR}/${name}`, text);

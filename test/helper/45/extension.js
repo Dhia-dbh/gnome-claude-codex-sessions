@@ -7,7 +7,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import { Extension } from 'resource:///org/gnome/shell/extensions/extension.js';
 
 const DIR = '/tmp/helper';
-const UUID = 'claude-sessions@dhia.local';
+const UUID = 'claude-sessions@dhia-dbh.github.io';
 
 function write(name, text) {
     GLib.file_set_contents(`${DIR}/${name}`, text);

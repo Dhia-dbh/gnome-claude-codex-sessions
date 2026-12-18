@@ -99,9 +99,10 @@ To do this for every session, turn on **Resume sessions when their limit resets*
 | **Tools** | `jq`, `curl`, `glib-compile-schemas` |
 | **License** | MIT |
 
-The project was called *Claude Sessions* until it learned about Codex. Its extension id
-(`claude-sessions@dhia.local`), settings schema and cache directory keep that name, so existing installs
-and settings carry on unchanged.
+The project was called *Claude Sessions* until it learned about Codex. Its settings schema and cache directory
+keep that name, so settings carry on unchanged. Up to version 1.3 the extension id was `claude-sessions@dhia.local`;
+it is now `claude-sessions@dhia-dbh.github.io`, as extensions.gnome.org asks for a namespace its author owns.
+`install.sh` removes the old one.
 
 ## Supported GNOME versions and distributions
 
@@ -141,8 +142,8 @@ Grab the zip for your GNOME Shell (`gnome-shell --version`) from the
 `…gnome42-44…` for GNOME 42 to 44 (Ubuntu 22.04, Pop!_OS 22.04, Debian 12, Fedora 36 to 38).
 
 ```sh
-gnome-extensions install claude-sessions@dhia.local.gnome45-51.shell-extension.zip
-bash ~/.local/share/gnome-shell/extensions/claude-sessions@dhia.local/install.sh
+gnome-extensions install claude-sessions@dhia-dbh.github.io.gnome45-51.shell-extension.zip
+bash ~/.local/share/gnome-shell/extensions/claude-sessions@dhia-dbh.github.io/install.sh
 ```
 
 or clone the repository:
@@ -160,7 +161,7 @@ trust the new hooks: Codex skips hooks you haven't reviewed. Then
 restart GNOME Shell (X11: <kbd>Alt</kbd>+<kbd>F2</kbd>, `r`; Wayland: log out and in) and run:
 
 ```sh
-gnome-extensions enable claude-sessions@dhia.local
+gnome-extensions enable claude-sessions@dhia-dbh.github.io
 ```
 
 See [docs/installation.md](docs/installation.md) for manual setup and uninstalling.
@@ -192,7 +193,7 @@ source ~/.zshrc
 **3. Add the hooks to the new directories** (safe to run again whenever you add an account):
 
 ```sh
-bash ~/.local/share/gnome-shell/extensions/claude-sessions@dhia.local/install.sh
+bash ~/.local/share/gnome-shell/extensions/claude-sessions@dhia-dbh.github.io/install.sh
 ```
 
 **4. Sign in to each account, and trust the hooks in each Codex account:**
@@ -212,7 +213,7 @@ Always start sessions with these aliases. A session started without its variable
 ## Settings
 
 Open them from the menu (**Settings…**), by right-clicking the indicator, or with
-`gnome-extensions prefs claude-sessions@dhia.local`. The window has three pages: **Settings**,
+`gnome-extensions prefs claude-sessions@dhia-dbh.github.io`. The window has three pages: **Settings**,
 **Colours** (what each light, mark and bar means) and **About**. Every option is described in
 [docs/settings.md](docs/settings.md).
 
