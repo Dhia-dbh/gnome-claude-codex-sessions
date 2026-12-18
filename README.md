@@ -18,6 +18,8 @@ A GNOME Shell extension that shows what every [Claude Code](https://claude.com/c
 across several accounts of each at once. It runs on GNOME Shell 42 to 51, on X11 and Wayland, so on
 Ubuntu, Debian, Fedora, Arch and the other distributions that ship GNOME.
 
+https://github.com/user-attachments/assets/fb728d95-c988-45c1-8588-ae6784870502
+
 <p align="center">
   <img src="docs/screenshots/panel.png" alt="The top bar: the Claude Code mark, a light and two limit bars for the Personal and Work accounts, then the Codex mark and its account" width="600">
 </p>
