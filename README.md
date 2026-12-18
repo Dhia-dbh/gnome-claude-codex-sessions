@@ -14,13 +14,25 @@
 # Claude & Codex Sessions
 
 A GNOME Shell extension that shows what every [Claude Code](https://claude.com/claude-code) and
-[Codex](https://developers.openai.com/codex) session on your computer is doing, right in the top bar —
+[Codex](https://developers.openai.com/codex) session on your computer is doing, right in the top bar,
 across several accounts of each at once. It runs on GNOME Shell 42 to 51, on X11 and Wayland, so on
 Ubuntu, Debian, Fedora, Arch and the other distributions that ship GNOME.
 
 <p align="center">
-  <img src="docs/screenshots/menu.png" alt="The menu: sessions grouped by account, with state, age and a mute toggle" width="500">
+  <img src="docs/screenshots/panel.png" alt="The top bar: the Claude Code mark, a light and two limit bars for the Personal and Work accounts, then the Codex mark and its account" width="600">
 </p>
+
+Each account gets one light, coloured by its most urgent session, and two bars for its 5-hour and weekly
+usage limits. Above: a Personal session is working (amber), Work and Codex are done (green).
+
+<p align="center">
+  <img src="docs/screenshots/menu.png" alt="The menu: Claude Code and Codex sections, each account with its 5h and weekly limit bars and its sessions, a switch to check limits every 15 minutes, and Settings" width="520">
+</p>
+
+Click the indicator for every session, split by agent and then by account, with each account's limits
+and when they reset.
+
+## Features
 
 - **One light per account**, coloured by its most urgent session: you see at a glance when a session
   needs you, hit its usage limit, is still working, or is done.
@@ -29,12 +41,12 @@ Ubuntu, Debian, Fedora, Arch and the other distributions that ship GNOME.
   account (work, personal, …). The colours mean the same thing for both.
 - **Usage limits per account.** Bars that empty as the 5-hour and weekly limits are used, with the time
   until each resets, under every account in the menu, and (optional) stacked after its light in the top
-  bar. In the menu, small marks split the weekly bar into a share per day (1 to 7 shares, in the settings), so a day
-  that eats more than its share shows. Only accounts with open sessions show them. A button by each account checks them now, and a switch
-  in the menu checks them on a timer (every 15 minutes by default).
+  bar. In the menu, small marks split the weekly bar into a share per day (1 to 7 shares, in the
+  settings), so a day that eats more than its share shows. Only accounts with open sessions show them.
+  A button by each account checks them now, and a switch in the menu checks them on a timer (every
+  15 minutes by default).
 - **Resume after a usage limit.** A session stopped by its limit can carry on by itself once the limit
-  resets: its hook wakes it, or `continue` is typed in its terminal. On for every session in the settings,
-  or for one with the alarm button next to it.
+  resets (see [below](#resume-after-a-usage-limit)).
 - **Click a session** in the menu to raise its terminal. Background sessions (`claude --bg`) open in a
   terminal attached to them.
 - **Mute** a session (eye icon) to keep it out of the top-bar light.
@@ -43,7 +55,8 @@ Ubuntu, Debian, Fedora, Arch and the other distributions that ship GNOME.
 - **Right-click the indicator** for the settings window's pages: Settings, Colours (what each light and
   mark means) and About.
 - **Rename and reorder accounts**, and choose which states are shown, in the settings window.
-- **Instant updates**: Claude Code hooks write each session's state, and the extension watches them.
+- **Instant updates**: Claude Code and Codex hooks write each session's state, and the extension watches
+  them.
 
 | Light | Meaning |
 |-------|---------|
@@ -55,6 +68,25 @@ Ubuntu, Debian, Fedora, Arch and the other distributions that ship GNOME.
 | 🟢 green | done |
 | ⚪ grey | idle |
 | ◯ hollow ring | every session of the account is muted |
+
+## Resume after a usage limit
+
+When a session hits its limit, its light turns red and outlined, and the menu says when the limit resets.
+Press the alarm button next to the session (it lights up amber) and walk away:
+
+<p align="center">
+  <img src="docs/screenshots/usage-limit.png" alt="The menu: the Personal account at 0% of its 5-hour limit, its webapp session hit its usage limit and resumes in 60 minutes, with the alarm button lit" width="600">
+</p>
+
+Once the limit resets, the session carries on by itself: its hook wakes it, or `continue` is typed in its
+terminal, and a notification says so.
+
+<p align="center">
+  <img src="docs/screenshots/resumed.png" alt="A Claude Code session that hit its usage limit, then continue typed in its terminal and the session editing again" width="600">
+</p>
+
+To do this for every session, turn on **Resume sessions when their limit resets** in the settings.
+[How it works](docs/how-it-works.md#resuming-after-a-usage-limit).
 
 ## Requirements
 
@@ -179,13 +211,19 @@ Always start sessions with these aliases. A session started without its variable
 
 ## Settings
 
-![Settings window](docs/screenshots/settings.png)
-![Accounts settings](docs/screenshots/settings-accounts.png)
-
 Open them from the menu (**Settings…**), by right-clicking the indicator, or with
 `gnome-extensions prefs claude-sessions@dhia.local`. The window has three pages: **Settings**,
 **Colours** (what each light, mark and bar means) and **About**. Every option is described in
 [docs/settings.md](docs/settings.md).
+
+<details open>
+<summary>The Settings page: sessions, top bar, menu, usage limits, accounts and advanced options</summary>
+
+<p align="center">
+  <img src="docs/screenshots/settings.png" alt="The Settings page: Sessions, Top bar, Menu, Usage limits (weekly bar sections, check on a timer, resume when the limit resets), Claude Code accounts, Codex accounts and Advanced" width="560">
+</p>
+
+</details>
 
 ## Documentation
 
