@@ -12,7 +12,7 @@ cd ~/src/gnome-claude-codex-sessions
 The script:
 
 1. builds the extension (`tools/build.py`: `build/45` for GNOME 45 and later, `build/42` for GNOME 42 to 44) and
-   links the build for your GNOME Shell to `~/.local/share/gnome-shell/extensions/claude-sessions@dhia.local`;
+   links the build for your GNOME Shell to `~/.local/share/gnome-shell/extensions/claude-sessions@dhia-dbh.github.io`;
 2. links `bin/claude-status-hook`, `bin/claude-status-line` and `bin/claude-resume` to `~/.local/bin/`;
 3. compiles the build's `schemas/`;
 4. adds the hook to each Claude account's `settings.json` and each Codex home's `hooks.json`. Any
@@ -29,7 +29,7 @@ Restart GNOME Shell (X11: <kbd>Alt</kbd>+<kbd>F2</kbd>, `r`, <kbd>Enter</kbd>; W
 back in), then enable the extension:
 
 ```sh
-gnome-extensions enable claude-sessions@dhia.local
+gnome-extensions enable claude-sessions@dhia-dbh.github.io
 ```
 
 If GNOME has not seen the extension yet, `gnome-extensions enable` fails. Restart the shell first.
@@ -41,12 +41,12 @@ the hooks.
 
 Download the zip for your GNOME Shell from the
 [releases page](https://github.com/Dhia-dbh/gnome-claude-codex-sessions/releases):
-`claude-sessions@dhia.local.gnome45-51.shell-extension.zip` for GNOME 45 and later, or
-`claude-sessions@dhia.local.gnome42-44.shell-extension.zip` for GNOME 42 to 44. Then:
+`claude-sessions@dhia-dbh.github.io.gnome45-51.shell-extension.zip` for GNOME 45 and later, or
+`claude-sessions@dhia-dbh.github.io.gnome42-44.shell-extension.zip` for GNOME 42 to 44. Then:
 
 ```sh
-gnome-extensions install claude-sessions@dhia.local.gnome45-51.shell-extension.zip
-bash ~/.local/share/gnome-shell/extensions/claude-sessions@dhia.local/install.sh
+gnome-extensions install claude-sessions@dhia-dbh.github.io.gnome45-51.shell-extension.zip
+bash ~/.local/share/gnome-shell/extensions/claude-sessions@dhia-dbh.github.io/install.sh
 ```
 
 The second command links the hook and wires it into your accounts. Then restart GNOME Shell and enable
@@ -56,7 +56,7 @@ the extension as above.
 
 ```sh
 python3 ~/src/gnome-claude-codex-sessions/tools/build.py   # build/45 for GNOME 45 and later, build/42 for 42 to 44
-ln -s ~/src/gnome-claude-codex-sessions/build/45 ~/.local/share/gnome-shell/extensions/claude-sessions@dhia.local
+ln -s ~/src/gnome-claude-codex-sessions/build/45 ~/.local/share/gnome-shell/extensions/claude-sessions@dhia-dbh.github.io
 ln -s ~/src/gnome-claude-codex-sessions/bin/claude-status-hook ~/.local/bin/claude-status-hook
 ln -s ~/src/gnome-claude-codex-sessions/bin/claude-status-line ~/.local/bin/claude-status-line
 ln -s ~/src/gnome-claude-codex-sessions/bin/claude-resume ~/.local/bin/claude-resume
@@ -113,8 +113,8 @@ trust it with `/hooks`:
 ## Uninstall
 
 ```sh
-gnome-extensions disable claude-sessions@dhia.local
-rm ~/.local/share/gnome-shell/extensions/claude-sessions@dhia.local ~/.local/bin/claude-status-hook \
+gnome-extensions disable claude-sessions@dhia-dbh.github.io
+rm ~/.local/share/gnome-shell/extensions/claude-sessions@dhia-dbh.github.io ~/.local/bin/claude-status-hook \
   ~/.local/bin/claude-status-line ~/.local/bin/claude-resume
 rm -rf ~/.cache/claude-status
 ```

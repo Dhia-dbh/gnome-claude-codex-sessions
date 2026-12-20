@@ -14,6 +14,6 @@ echo "build/$variant" >> "$OUT/version.txt"
 
 dest=~/.local/share/gnome-shell/extensions
 mkdir -p "$dest"
-cp -r "/ext/build/$variant" "$dest/claude-sessions@dhia.local"
+cp -r "/ext/build/$variant" "$dest/claude-sessions@dhia-dbh.github.io"
 cp -r "/ext/test/helper/$variant" "$dest/test-helper@local"
 exec dbus-run-session -- bash /ext/test/session.sh > "$OUT/session.log" 2>&1

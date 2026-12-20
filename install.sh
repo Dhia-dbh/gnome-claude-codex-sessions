@@ -11,7 +11,7 @@
 #        a dir named .codex or .codex-* is a Codex home, anything else a Claude config dir)
 set -euo pipefail
 repo=$(cd "$(dirname "$0")" && pwd -P)
-uuid=claude-sessions@dhia.local
+uuid=claude-sessions@dhia-dbh.github.io
 ext="$HOME/.local/share/gnome-shell/extensions/$uuid"
 hook="$HOME/.local/bin/claude-status-hook"
 line="$HOME/.local/bin/claude-status-line"
@@ -27,6 +27,15 @@ need jq jq jq jq
 need glib-compile-schemas libglib2.0-bin glib2 glib2
 
 mkdir -p "$(dirname "$ext")" "$(dirname "$hook")"
+# up to 1.3 the extension's id was claude-sessions@dhia.local: remove that copy, so the two don't run side by side
+olduuid=claude-sessions@dhia.local
+old="$HOME/.local/share/gnome-shell/extensions/$olduuid"
+if [ -L "$old" ] || [ -e "$old" ]; then
+  gnome-extensions disable "$olduuid" 2>/dev/null || true
+  if [ -L "$old" ]; then rm "$old"; else gnome-extensions uninstall "$olduuid" 2>/dev/null || true; fi
+  if [ -e "$old" ]; then echo "note: remove the old copy yourself: gnome-extensions uninstall $olduuid"
+  else echo "removed the old extension id $olduuid (settings are kept)"; fi
+fi
 if [ -f "$repo/tools/build.py" ]; then
   # a checkout: build for this GNOME Shell (ES modules from GNOME 45 on, legacy imports before) and link that build
   need python3 python3 python3 python

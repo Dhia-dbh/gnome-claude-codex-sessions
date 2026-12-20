@@ -4,7 +4,7 @@
 # extension's state and take screenshots of the top bar, the menu and the settings window. Writes to $OUT.
 set -u
 OUT=${OUT:?}
-UUID=claude-sessions@dhia.local
+UUID=claude-sessions@dhia-dbh.github.io
 H=/tmp/helper
 mkdir -p "$H"
 # no system bus in a container: GNOME Shell's look-ups there (login manager, power) fail cleanly on the session bus

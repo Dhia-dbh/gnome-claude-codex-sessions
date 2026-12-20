@@ -1,7 +1,7 @@
 {
-  "uuid": "claude-sessions@dhia.local",
+  "uuid": "claude-sessions@dhia-dbh.github.io",
   "name": "Claude & Codex Sessions",
-  "description": "Top-bar lights for every Claude Code and Codex session on this computer, grouped by agent and account, with per-session mute and a settings window (from ~/.cache/claude-status, written by Claude Code and Codex hooks). Click a session to raise its terminal.",
+  "description": "Top-bar lights for every Claude Code and Codex session on this computer, grouped by agent and account: see at a glance which session needs you, is working, is done or hit its usage limit. Shows each account's 5-hour and weekly usage limits, can resume a session once its limit resets, and raises a session's terminal when you click it.\n\nSetup: the extension reads session states that Claude Code and Codex hooks write to ~/.cache/claude-status. After installing, run install.sh in the extension's folder once to add those hooks to your Claude Code and Codex settings (it needs jq and curl). Nothing is changed until you run it.\n\nUsage limits are read from Claude Code's status line, and asked from Anthropic (api.anthropic.com) with the account's own Claude Code login, and from Codex through its own CLI (codex app-server). Nothing is sent anywhere else.\n\nNot affiliated with Anthropic or OpenAI. Claude and Claude Code are trademarks of Anthropic; Codex is a trademark of OpenAI.",
   "shell-version": [
     "42",
     "43",
@@ -14,7 +14,6 @@
     "50",
     "51"
   ],
-  "version": 9,
   "settings-schema": "org.gnome.shell.extensions.claude-sessions",
   "url": "https://github.com/Dhia-dbh/gnome-claude-codex-sessions",
   "version-name": "1.3.0"
