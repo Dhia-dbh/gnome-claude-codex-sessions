@@ -42,6 +42,11 @@ terminal when a limit resets, need real terminal windows; they were tried by han
 The containers have no system bus, so `test/session.sh` points the system bus at the session bus and starts a
 stand-in for systemd-localed (`test/fake-localed.js`), without which GNOME Shell 45 and 47 crash at start.
 
+## The hook
+
+`test/hook.sh` sends `bin/claude-status-hook` the events of made-up sessions, in a temporary home, and checks the
+states and project names it records. It needs only bash and jq, and the Test workflow runs it too.
+
 ## Other desktops
 
 The extension is GNOME Shell only. KDE Plasma, COSMIC, Xfce, Cinnamon, Hyprland and Sway don't run GNOME Shell

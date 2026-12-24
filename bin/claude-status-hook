@@ -24,6 +24,8 @@ event=$(field .hook_event_name)
 cwd=$(field .cwd)
 [ -n "$session" ] || exit 0
 file="$dir/$session.json"
+# what was recorded of the session before: state, cwd, root, updated, started
+mapfile -t was < <(jq -r '.state, .cwd, .root, .updated, .started | . // ""' "$file" 2>/dev/null)
 
 # Codex's own background threads (the memories agent, in $CODEX_HOME/memories) keep no transcript and never
 # send Stop or SessionEnd: not shown. Codex reads Stop and Interrupt output as JSON, so those still get one.
@@ -32,11 +34,21 @@ if [ "$agent" = codex ] && [ -z "$(field .transcript_path)" ]; then
   exit 0
 fi
 
+since=
 case "$agent:$event" in
-  *:SessionStart) state=idle ;;
+  *:SessionStart) state=idle
+    # Compacting a conversation starts its session anew, and Claude Code does it on its own to a session left alone
+    # for about an hour: whatever state the session was in, it still is.
+    if [ "$(field .source)" = compact ]; then
+      [ -s "$file" ] && exit 0
+      state=done
+    fi ;;
   *:UserPromptSubmit) state=working ;;
   *:PostToolUse)   # a tool ran, so any permission prompt was answered; skip the write when nothing changed
-    [ "$(jq -r '.state // empty' "$file" 2>/dev/null)" = working ] && exit 0
+    if [ "${was[0]:-}" = working ]; then
+      [ "${was[1]}" = "$cwd" ] && exit 0
+      since=${was[3]}   # only the directory changed: working since then
+    fi
     state=working ;;
   *:Stop) state=done
     # Claude Code winds a turn down on its own as a usage limit nears or is reached (a meta message with
@@ -108,13 +120,61 @@ if [ "$agent" = codex ] && [ "$pid" -gt 0 ] && tr '\0' '\n' < /proc/$pid/cmdline
   if [ ${#free[@]} = 1 ]; then pid=${free[0]}; pidstart=$(awk '{print $22}' /proc/$pid/stat 2>/dev/null || echo 0); fi
 fi
 
-started=$(jq -r '.started // empty' "$file" 2>/dev/null)
+# The project a session is shown as. Agents change directory as they work, so the name is not simply the working
+# directory's: it stays while the session moves about its project (in its subfolders, or up out of it) or visits a
+# folder that is no project, and changes once it moves into another project. A project is a folder with a .git, or
+# one that Claude Code or Codex was opened in before (both keep a list). A folder that only holds projects (the home
+# folder and those above it, or one with two or more of them and no .git) names a session just until it enters one.
+known_projects() (
+  shopt -s nullglob
+  cat /dev/null "$HOME"/.claude.json "$HOME"/.claude*/.claude.json ${CLAUDE_CONFIG_DIR:+"$CLAUDE_CONFIG_DIR"/.claude.json} 2>/dev/null |
+    jq -r '.projects // {} | keys[]' 2>/dev/null
+  cat /dev/null "$HOME"/.codex*/config.toml ${CODEX_HOME:+"$CODEX_HOME"/config.toml} 2>/dev/null |
+    sed -n 's/^\[projects\."\(.*\)"\]$/\1/p'
+)
+opened() { grep -qxF -- "$1" <<<"$projects"; }
+within() { case "$1/" in "${2%/}"/*) return 0 ;; esac; return 1; }   # $1 is $2 or below it
+holds_projects() {
+  within "$HOME" "$1" && return 0
+  [ -e "$1/.git" ] && return 1
+  dir="$1" awk 'BEGIN { d = ENVIRON["dir"] "/" }
+    index($0, d) == 1 { split(substr($0, length(d) + 1), part, "/"); if (!(part[1] in seen)) { seen[part[1]]; n++ } }
+    END { exit n < 2 }' <<<"$projects"
+}
+# the nearest project around a directory; a git worktree or submodule counts as the repository it belongs to
+project_of() {
+  local d=$1 main
+  while [[ $d = /* ]] && ! holds_projects "$d"; do
+    if [ -f "$d/.git" ]; then
+      main=$(sed -n 's/^gitdir: //p' "$d/.git")
+      case "$main" in /*) ;; *) main=$d/$main ;; esac
+      main=$(realpath -m -- "$main")
+      case "$main" in */.git/*) echo "${main%%/.git/*}" ;; *) echo "$d" ;; esac
+      return
+    fi
+    if [ -e "$d/.git" ] || opened "$d"; then echo "$d"; return; fi
+    d=${d%/*}
+  done
+}
+root=${was[2]:-}
+if [ -z "$root" ] || [ "${was[1]}" != "$cwd" ]; then
+  projects=$(known_projects)
+  if [ -z "$root" ] || [ ! -d "$root" ] || holds_projects "$root"; then
+    root=$(project_of "$cwd")
+  elif ! within "$cwd" "$root" && ! within "$root" "$cwd"; then
+    other=$(project_of "$cwd")
+    if [ -n "$other" ]; then root=$other; elif [ ! -e "$root/.git" ] && ! opened "$root"; then root=; fi
+  fi
+  root=${root:-$cwd}
+fi
+
+started=${was[4]:-}
 now=$(date +%s)
-jq -n --arg session "$session" --arg agent "$agent" --arg state "$state" --arg project "$(basename "${cwd:-unknown}")" \
-      --arg cwd "$cwd" --arg account "$account" --arg message "$message" \
+jq -n --arg session "$session" --arg agent "$agent" --arg state "$state" --arg project "$(basename "${root:-unknown}")" \
+      --arg root "$root" --arg cwd "$cwd" --arg account "$account" --arg message "$message" \
       --argjson pid "$pid" --argjson pidstart "$pidstart" --argjson host "$host" --argjson hoststart "$hoststart" \
-      --argjson updated "$now" --argjson started "${started:-$now}" \
-      '{session: $session, agent: $agent, account: $account, state: $state, project: $project, cwd: $cwd,
+      --argjson updated "${since:-$now}" --argjson started "${started:-$now}" \
+      '{session: $session, agent: $agent, account: $account, state: $state, project: $project, root: $root, cwd: $cwd,
         message: $message, pid: $pid, pidstart: $pidstart, updated: $updated, started: $started}
        + if $host > 0 then {host: $host, hoststart: $hoststart} else {} end' > "$file.tmp" && mv "$file.tmp" "$file"
 # Codex reads Stop and Interrupt output as JSON: plain text or nothing is an invalid result

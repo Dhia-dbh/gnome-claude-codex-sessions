@@ -13,7 +13,7 @@ Claude Code and Codex run the hook on each event and pass the event as JSON on s
 
 | Claude Code event | Codex event | State |
 |-------------------|-------------|-------|
-| `SessionStart` | `SessionStart` | idle |
+| `SessionStart` | `SessionStart` | idle (after a compaction: unchanged) |
 | `UserPromptSubmit`, `PostToolUse` | `UserPromptSubmit`, `PostToolUse` | working |
 | `Notification` (permission prompt / question) | `PermissionRequest` | waiting |
 | `StopFailure` with `error: rate_limit` | — | limited |
@@ -21,14 +21,36 @@ Claude Code and Codex run the hook on each event and pass the event as JSON on s
 | — | `Interrupt` | idle |
 | `SessionEnd` | `SessionEnd` | file removed |
 
+Compacting a conversation also sends `SessionStart`, and Claude Code compacts a long one by itself once the
+session has been left alone for about an hour. The session keeps the state it had, so a *done* one doesn't turn
+into an *idle* one, which Settings may hide.
+
 Codex has no usage-limit hook, so a Codex light never shows *limited*. For a Codex session, the waiting
 message is the approval reason or the command it wants to run.
 
 It writes `~/.cache/claude-status/<session id>.json` atomically (it writes to a temporary file, then
 renames it). The file contains the agent (`claude` or `codex`; a file without it is Claude's), the
-account id (see [accounts.md](accounts.md)), the state, the project (the working directory's name), the
-waiting message, and the pid and start time of the `claude` or `codex` process. The hook finds that
-process by walking up its own parent processes.
+account id (see [accounts.md](accounts.md)), the state, the project (its folder, `root`, and that folder's
+name; see below), the working directory, the waiting message, and the pid and start time of the `claude` or
+`codex` process. The hook finds that process by walking up its own parent processes.
+
+### The project's name
+
+Agents change directory as they work, so a session isn't named after its working directory of the moment. The
+name follows the project:
+
+- It stays while the session moves about its project: into a subfolder (`shop/app` is still *shop*), or up out
+  of it.
+- It changes when the session enters another project. A project is a folder with a `.git`, or one that Claude
+  Code or Codex was opened in before: both keep a list (`projects` in `.claude.json` and in Codex's
+  `config.toml`), so there is none to maintain. A visit to a folder that is no project changes nothing.
+- A folder that only holds projects names the session just until it enters one, so a session opened in your
+  home folder takes the name of the project you send it to. That is the home folder and those above it, and
+  any folder without a `.git` that holds two or more folders with projects you have opened.
+- A session opened in a project's subfolder gets the project's name, and one in a git worktree or submodule
+  the name of the repository it belongs to.
+
+### Codex's daemon
 
 Recent Codex versions (0.167 does; 0.144 and older run the session in the terminal's own `codex`) run
 their threads in a shared daemon, `codex app-server --managed-daemon`, that the first `codex` starts, and

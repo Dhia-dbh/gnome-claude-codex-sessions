@@ -1,6 +1,6 @@
 # Tests the extension on every GNOME Shell it supports (42 to the newest), each in a container of a distribution
 # that ships it, with GNOME Shell running headless: test/run.sh. Each target's screenshots and logs are kept as an
-# artifact.
+# artifact. The hook's own test (test/hook.sh) needs no GNOME.
 name: Test
 
 on:
@@ -10,6 +10,12 @@ on:
   workflow_dispatch:
 
 jobs:
+  hook:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash test/hook.sh
+
   gnome:
     runs-on: ubuntu-latest
     strategy:
