@@ -88,7 +88,8 @@ Codex thread without a transcript, so these agents don't show.
 - **Raising a terminal.** Clicking a session walks up from the `claude` process to the first ancestor
   that owns a window. If a terminal process owns several windows, `WINDOWID` picks the right one. For a
   background Claude session, the extension asks `claude agents --json` for the job id. It then raises a
-  terminal already running `claude attach <id>`, or opens a new one.
+  terminal already running `claude attach <id>`, or opens a new one. The menu closes before the window is
+  raised: Pop Shell ignores focus changes while a menu is open, and wouldn't draw its outline around the window.
 - **Muting.** Muting a session creates an empty file, `~/.cache/claude-status/muted/<session id>`.
 - **Fitting the menu.** The menu is at most half the screen tall. The timer switch and **Settings…** sit
   below the part that scrolls, so they stay in reach. Each account's header and limit bars stay put, and

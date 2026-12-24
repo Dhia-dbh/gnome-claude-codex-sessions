@@ -2,7 +2,7 @@
  *
  * Reads the status files that ~/.local/bin/claude-status-hook (bin/ in this repo) writes from Claude Code and
  * Codex hooks (~/.cache/claude-status/<session_id>.json: agent claude | codex (missing = claude), account,
- * state idle | working | waiting | limited | done, project, cwd, pid + pidstart of the claude / codex process,
+ * state idle | working | waiting | limited | done, project (the name of root, its folder), cwd, pid + pidstart of the claude / codex process,
  * host + hoststart of the Codex daemon for a Codex thread it runs). The directory is watched, so a hook's write shows at once; a
  * slower sweep (refresh-interval) catches what no hook reports: a session whose process is gone (or whose thread
  * the Codex daemon no longer has loaded) is dropped
@@ -1175,7 +1175,12 @@ class Indicator {
     // plan: its resume plan, if any; out: its account has a window used up
     sessionItem(s, now, plan, out) {
         const item = new PopupMenu.PopupBaseMenuItem({ style_class: 'claude-session' });
-        item.connect('activate', () => focusSession(s));
+        // the menu closes first (itemActivated(), as it would after this handler): Pop Shell ignores a focus change
+        // while a menu is open, and would leave the window without its outline
+        item.connect('activate', () => {
+            this.button.menu.itemActivated();
+            focusSession(s);
+        });
         const st = STATES[s.state] || STATES.idle;
         item.add_child(light(s.state));
         const detail = s.state === 'waiting' && s.message && this.settings.get_boolean('show-messages') ? `\n<small>${esc(s.message)}</small>` : '';
