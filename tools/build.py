@@ -8,7 +8,7 @@ the small Extension / ExtensionPreferences classes those versions lack, drops `e
 init() / fillPreferencesWindow() entry points they call.
 
 Writes build/45 (GNOME 45 on) and build/42 (GNOME 42-44), each a complete extension directory with its schemas
-compiled, and a zip of each in dist/, the form extensions.gnome.org and `gnome-extensions install` take.
+compiled (left out of the GNOME 45 zip), and a zip of each in dist/, the form extensions.gnome.org and `gnome-extensions install` take.
 Usage: tools/build.py [--no-zip]"""
 import json, os, re, shutil, subprocess, sys, zipfile
 
@@ -131,6 +131,10 @@ def pack(out, meta):
     with zipfile.ZipFile(path, 'w', zipfile.ZIP_DEFLATED) as z:
         for base, _, files in os.walk(out):
             for f in sorted(files):
+                # GNOME 44 on compiles the schemas as it installs an extension, and extensions.gnome.org turns down
+                # packages for GNOME 45 on that ship them compiled; 42 and 43 only unzip, and need them
+                if f == 'gschemas.compiled' and versions[0] != '42':
+                    continue
                 full = os.path.join(base, f)
                 info = zipfile.ZipInfo.from_file(full, os.path.relpath(full, out))
                 z.writestr(info, open(full, 'rb').read(), zipfile.ZIP_DEFLATED)
