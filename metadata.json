@@ -16,5 +16,5 @@
   ],
   "settings-schema": "org.gnome.shell.extensions.claude-sessions",
   "url": "https://github.com/Dhia-dbh/gnome-claude-codex-sessions",
-  "version-name": "1.4.0"
+  "version-name": "1.4.1"
 }
