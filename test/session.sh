@@ -12,7 +12,7 @@ export DBUS_SYSTEM_BUS_ADDRESS=$DBUS_SESSION_BUS_ADDRESS
 gjs /ext/test/fake-localed.js &   # the locale service GNOME Shell 45 and 47 need to start
 
 gsettings set org.gnome.shell disable-user-extensions false
-gsettings set org.gnome.shell enabled-extensions "['$UUID', 'test-helper@local']"
+gsettings set org.gnome.shell enabled-extensions "['test-helper@local', '$UUID']"   # the helper first: turning an extension off restarts those after it
 gsettings set org.gnome.shell welcome-dialog-last-shown-version '9999' 2>/dev/null
 gsettings set org.gnome.desktop.interface enable-animations false
 python3 /ext/test/fake.py > "$OUT/fake.log" 2>&1
@@ -44,6 +44,8 @@ cmd menu > /dev/null
 sleep 1.5
 cmd shot "$OUT/menu.png" > "$OUT/menu.txt"
 cmd close > /dev/null
+sleep 0.5
+for which in menu pages menu; do echo -n "$which: "; cmd cycle $which; echo; sleep 0.5; done > "$OUT/cycle.txt"   # no $(cmd): it counts
 
 # the settings window, through the shell like the Extensions app does; its process gets the session's display
 dbus-update-activation-environment WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-0}" XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" 2>/dev/null

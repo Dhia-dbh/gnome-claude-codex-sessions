@@ -24,7 +24,7 @@ ORDER=(ubuntu-22.04 debian-12 fedora-38 fedora-39 ubuntu-24.04 fedora-41 debian-
 [ $# -gt 0 ] && ORDER=("$@")
 JOBS=${JOBS:-3}
 
-python3 tools/build.py --no-zip || exit 1
+python3 tools/build.py || exit 1
 mkdir -p test/results
 
 one() {

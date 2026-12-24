@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The test container's entry point, as the unprivileged user `tester`: installs the build of the extension for
+# The test container's entry point, as the unprivileged user `tester`: installs the zip of the extension for
 # this GNOME Shell and the test helper, then runs test/session.sh in a fresh D-Bus session. The repo is mounted
 # read-only at /ext, the results directory at /results.
 set -u
@@ -14,6 +14,9 @@ echo "build/$variant" >> "$OUT/version.txt"
 
 dest=~/.local/share/gnome-shell/extensions
 mkdir -p "$dest"
-cp -r "/ext/build/$variant" "$dest/claude-sessions@dhia-dbh.github.io"
+# from the zip, as GNOME Shell installs it from extensions.gnome.org: 42 and 43 only unzip it, 44 on compiles its schemas
+zip=$(ls /ext/dist/claude-sessions@dhia-dbh.github.io.gnome$variant-*.zip)
+if [ "$major" -ge 44 ]; then gnome-extensions install --force "$zip"
+else python3 -m zipfile -e "$zip" "$dest/claude-sessions@dhia-dbh.github.io"; fi
 cp -r "/ext/test/helper/$variant" "$dest/test-helper@local"
 exec dbus-run-session -- bash /ext/test/session.sh > "$OUT/session.log" 2>&1

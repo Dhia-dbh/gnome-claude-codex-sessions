@@ -17,9 +17,9 @@ test/run.sh fedora-43 archlinux     # or some
 ```
 
 For each target it builds an image once (`test/images/`), starts GNOME Shell headless on Wayland with the
-extension and a test helper extension (`test/helper/`, which takes screenshots and opens the menu from inside
+extension (installed from its zip, as from extensions.gnome.org) and a test helper extension (`test/helper/`, which takes screenshots and opens the menu from inside
 the shell), fakes a few sessions (`test/fake.py`), and checks that the extension is enabled with its top-bar
-button, opens its menu and its settings window, and keeps the screenshots and logs in `test/results/<target>/`.
+button, opens its menu and its settings window, turns it off and on again with a menu open, and keeps the screenshots and logs in `test/results/<target>/`.
 `test/results/summary.md` sums it up and `test/results/sheet.png` puts the screenshots side by side. The Test
 workflow (`.github/workflows/test.yml`) runs the same on every push and pull request.
 

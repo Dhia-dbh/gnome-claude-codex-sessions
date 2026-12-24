@@ -30,15 +30,17 @@ for t in sys.argv[1:]:
             if re.search(r'claude-sessions|claude_sessions|extension\.js|prefs\.js', l) and re.search(r'(?i)error|warning|exception|deprecat', l)]
     prefs = os.path.exists(os.path.join(RES, t, 'prefs.png'))
     menu = read(t, 'menu.txt').strip() == 'ok'
-    ok = not failed and state == 'ENABLED' and st.get('indicator') and menu and not any('rror' in l for l in ours)
+    cycle = read(t, 'cycle.txt').split('\n')[:-1]
+    cycled = len(cycle) == 3 and all(l.endswith(': ok') for l in cycle)
+    ok = not failed and cycled and state == 'ENABLED' and st.get('indicator') and menu and not any('rror' in l for l in ours)
     rows.append((t, shell, build, failed or state, '✅' if st.get('indicator') else '❌', '✅' if menu else '❌',
-                 '📷' if prefs else '—', len(ours), '✅' if ok else '❌'))
+                 '✅' if cycled else '❌',                  '📷' if prefs else '—', len(ours), '✅' if ok else '❌'))
     if ours:
         open(os.path.join(RES, t, 'our-messages.txt'), 'w').write('\n'.join(ours) + '\n')
     shots.append((t, shell, [os.path.join(RES, t, f) for f in ('menu.png', 'prefs.png')]))
 
-lines = ['| Target | GNOME Shell | Build | Extension | Top-bar button | Menu | Settings window | Messages | Pass |',
-         '|---|---|---|---|---|---|---|---|---|']
+lines = ['| Target | GNOME Shell | Build | Extension | Top-bar button | Menu | Off and on | Settings window | Messages | Pass |',
+         '|---|---|---|---|---|---|---|---|---|---|']
 lines += ['| ' + ' | '.join(str(c) for c in r) + ' |' for r in rows]
 open(os.path.join(RES, 'summary.md'), 'w').write('\n'.join(lines) + '\n')
 print('\n'.join(lines))

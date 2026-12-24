@@ -31,6 +31,26 @@ const COMMANDS = {
         indicator().menu.open(false);
         return 'ok';
     },
+    // turn the extension off with one of its menus open (menu: left click, pages: right click), then on again
+    async cycle(which) {
+        const manager = Main.extensionManager;
+        const settled = async state => {
+            for (let i = 0; i < 40 && manager.lookup(UUID).state !== state; i++)
+                await new Promise(resolve => GLib.timeout_add(GLib.PRIORITY_DEFAULT, 50, () => (resolve(), GLib.SOURCE_REMOVE)));
+            return manager.lookup(UUID).state === state;
+        };
+        const ours = manager.lookup(UUID).stateObj.indicator;
+        (which === 'pages' ? ours.pages : ours.button.menu).open(false);
+        await new Promise(resolve => GLib.timeout_add(GLib.PRIORITY_DEFAULT, 400, () => (resolve(), GLib.SOURCE_REMOVE)));   // drawn
+        const opened = Main.modalCount;
+        manager.disableExtension(UUID);
+        if (!await settled(2))
+            return 'did not turn off';
+        if (opened !== 1 || Main.modalCount !== 0 || indicator())
+            return `left behind: grabs ${opened} -> ${Main.modalCount}, button ${Boolean(indicator())}`;
+        manager.enableExtension(UUID);
+        return await settled(1) && indicator() ? 'ok' : 'did not turn on again';
+    },
     close() {
         indicator()?.menu.close(false);
         return 'ok';
