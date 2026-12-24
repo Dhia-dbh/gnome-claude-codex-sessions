@@ -94,7 +94,7 @@ To do this for every session, turn on **Resume sessions when their limit resets*
 
 | | |
 |---|---|
-| **Version** | 1.4.1 ([changelog](https://github.com/Dhia-dbh/gnome-claude-codex-sessions/releases)) |
+| **Version** | 1.4.2 ([changelog](https://github.com/Dhia-dbh/gnome-claude-codex-sessions/releases)) |
 | **GNOME Shell** | 42 to 51, on X11 and Wayland ([tested on](docs/testing.md) Ubuntu, Debian, Fedora and Arch) |
 | **Claude Code** | with hooks (`StopFailure` for the usage-limit light and resuming) |
 | **Codex CLI** | optional, with hooks (on by default; trust them once with `/hooks`); tested with 0.136 to 0.177 |
