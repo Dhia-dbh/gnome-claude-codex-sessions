@@ -573,12 +573,12 @@ class Indicator {
         this.button.menu.addMenuItem(this.section);
         this.button.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
         this.checkItem = new PopupMenu.PopupSwitchMenuItem('', false);
-        this.checkItem.connect('toggled', (item, on) => settings.set_boolean('limits-auto-check', on));
+        this.checkId = this.checkItem.connect('toggled', (item, on) => settings.set_boolean('limits-auto-check', on));
         this.button.menu.addMenuItem(this.checkItem);
         this.button.menu.addAction('Settings…', () => openPrefs(settings, 'general'));
         this.button.menu.box.add_style_class_name('claude-menu');
         unhighlightOnLeave(this.button.menu);
-        this.button.menu.connect('open-state-changed', (menu, open) => {
+        this.openId = this.button.menu.connect('open-state-changed', (menu, open) => {
             if (!open)
                 return;
             this.refresh(true);
@@ -606,9 +606,9 @@ class Indicator {
         });
         swap(this.button.menu, this.pages, Clutter.BUTTON_SECONDARY);
         swap(this.pages, this.button.menu, Clutter.BUTTON_PRIMARY);
-        pagesManager ??= new PopupMenu.PopupMenuManager(this.button);
-        pagesManager.addMenu(this.pages);
-        this.button.connect('event', (actor, event) => {
+        this.pagesManager = new PopupMenu.PopupMenuManager(this.button);
+        this.pagesManager.addMenu(this.pages);
+        this.clickId = this.button.connect('event', (actor, event) => {
             if (event.type() !== Clutter.EventType.BUTTON_PRESS || event.get_button() !== Clutter.BUTTON_SECONDARY)
                 return Clutter.EVENT_PROPAGATE;
             this.button.menu.close();
@@ -877,6 +877,8 @@ class Indicator {
     // a promise of `ms` milliseconds, never kept once the indicator is gone
     wait(ms) {
         return new Promise(resolve => {
+            if (this.destroyed)
+                return;
             const id = GLib.timeout_add(GLib.PRIORITY_DEFAULT, ms, () => {
                 this.timeouts.delete(id);
                 resolve();
@@ -1216,29 +1218,53 @@ class Indicator {
     destroy() {
         this.destroyed = true;   // for the checks, plans and typing still under way
         this.settings.disconnect(this.settingsId);
+        this.settings = null;
         this.watch.disconnect(this.watchId);
         this.watch.cancel();
-        this.wanted.clear();   // a check still running asks for nothing more
+        this.watch = null;
         this.limitsWatch.disconnect(this.limitsWatchId);
         this.limitsWatch.cancel();
+        this.limitsWatch = null;
         this.resumeWatch.disconnect(this.resumeWatchId);
         this.resumeWatch.cancel();
+        this.resumeWatch = null;
         if (this.limitsTimer)
             GLib.source_remove(this.limitsTimer);
+        this.limitsTimer = null;
         if (this.checkTimer)
             GLib.source_remove(this.checkTimer);
+        this.checkTimer = null;
         if (this.pending)
             GLib.source_remove(this.pending);
+        this.pending = null;
         if (this.timer)
             GLib.source_remove(this.timer);
         this.timer = null;
         this.timeouts.forEach(id => GLib.source_remove(id));
+        this.timeouts.clear();
+        this.wanted.clear();   // a check still running asks for nothing more
+        this.blocks = [];
+        this.sessions = [];
+
+        this.button.menu.disconnect(this.openId);
+        this.button.menu.close();
+        this.pages.close();
+        this.pagesManager.removeMenu(this.pages);
+        this.pagesManager = null;
         this.pages.destroy();
+        this.pages = null;
+        this.button.disconnect(this.clickId);
+        this.checkItem.disconnect(this.checkId);
+        this.checkItem.destroy();
+        this.checkItem = null;
+        this.section.destroy();
+        this.section = null;
+        this.box.destroy();
+        this.box = null;
         this.button.destroy();
+        this.button = null;
     }
 }
-
-let pagesManager = null;   // kept for the shell's life: a PopupMenuManager never lets go of the stage
 
 export default class ClaudeSessionsExtension extends Extension {
     enable() {
