@@ -69,6 +69,11 @@ Codex thread without a transcript, so these agents don't show.
 
 - **Watching.** A `Gio.FileMonitor` on the status directory triggers a refresh, so a state change
   appears as soon as the hook writes it. Bursts of events are combined into one refresh (100 ms).
+- **Asynchronous.** An extension runs inside GNOME Shell, on the thread that draws the desktop, so the extension never
+  waits there for a file or a program. It reads files (status, limits and `/proc`) asynchronously and runs the
+  limits checks as separate processes. One sweep and one limits check run at a time, each behind a semaphore; whatever asks
+  meanwhile shares the next one. A limits check that hangs is ended after 60 s per account. Turning the extension
+  off cancels the reads under way.
 - **Sweep.** On a timer (Settings → Background check interval), the extension also checks what no hook
   reports:
   - A session whose process no longer exists has crashed or been killed. The extension deletes its file.

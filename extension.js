@@ -29,6 +29,8 @@
  * (bin/claude-resume again) wakes it, and the extension types `continue` in the terminal of any other.
  * The menu fits in half the screen: each account's sessions scroll within an equal share of it, the whole list
  * scrolls past that, and the footer stays put. A right click on the indicator opens the settings window's pages.
+ * Nothing here waits for a file or a program: every read is asynchronous (Files), one sweep and one limits check
+ * run at a time (Semaphore), and turning the extension off cancels what is under way.
  * GNOME Shell 42 to 49 and later. Written as an ES module (GNOME 45 on); tools/build.py makes the build for 42-44
  * from it, swapping the block between the compat markers for legacy imports and adding init(). What changed in
  * between is kept to a few helpers below (vbox, setScrollChild, inputBackend) and ensureVisible.
@@ -62,6 +64,7 @@ const BAR_HEIGHT = 6;           // height of a limit's bar (stylesheet.css)
 const TICK = [2, 3];            // width and height of those marks: half as tall as the bar, so they don't cut it in two
 const PLAN_GRACE = 30;          // seconds a limited session's own hook (bin/claude-resume) has to plan its resume, before the extension does
 const WAKE_GRACE = 60;          // and to wake it once the time comes, before the extension types `continue` instead
+const SCRIPT_TIMEOUT = 60;      // seconds a limits check has per account
 const MIN_ROWS = 2;             // sessions an account always has room for in the menu; past that, the whole list scrolls
 const MODIFIERS = Clutter.ModifierType.SHIFT_MASK | Clutter.ModifierType.CONTROL_MASK | Clutter.ModifierType.MOD1_MASK |
     Clutter.ModifierType.SUPER_MASK | Clutter.ModifierType.MOD4_MASK;
@@ -89,18 +92,103 @@ function accountKey(agent, account) {
     return agent === 'claude' ? account : `${agent}:${account}`;
 }
 
-function readText(path) {
-    try {
-        const [ok, bytes] = GLib.file_get_contents(path);
-        return ok ? new TextDecoder().decode(bytes) : null;
-    } catch (e) {
-        return null;
+// Lets `count` jobs run at a time; the others wait their turn, in order.
+class Semaphore {
+    constructor(count) {
+        this.free = count;
+        this.waiting = [];
+    }
+
+    async run(job) {
+        if (this.free > 0)
+            this.free--;
+        else
+            await new Promise(resolve => this.waiting.push(resolve));
+        try {
+            return await job();
+        } finally {
+            const next = this.waiting.shift();
+            if (next)
+                next();   // takes over this job's place
+            else
+                this.free++;
+        }
+    }
+}
+
+// Asynchronous reads: GNOME Shell keeps drawing while a file, a folder or a program is waited for. A file that can't
+// be read is null and a folder empty, but once cancelled every call throws: a process must not pass for a dead one
+// because its read was cancelled.
+class Files {
+    constructor() {
+        this.cancellable = new Gio.Cancellable();
+    }
+
+    get cancelled() {
+        return this.cancellable.is_cancelled();
+    }
+
+    cancel() {
+        this.cancellable.cancel();
+    }
+
+    // the promise of a Gio `<method>_async` / `<method>_finish` pair
+    async call(object, method, ...args) {
+        const result = await new Promise((resolve, reject) => {
+            object[`${method}_async`](...args, this.cancellable, (_, res) => {
+                try {
+                    resolve(object[`${method}_finish`](res));
+                } catch (e) {
+                    reject(e);
+                }
+            });
+        });
+        this.cancellable.set_error_if_cancelled();   // cancelled between the answer and now
+        return result;
+    }
+
+    async text(path) {
+        try {
+            const [, bytes] = await this.call(Gio.File.new_for_path(path), 'load_contents');
+            return new TextDecoder().decode(bytes);
+        } catch (e) {
+            if (this.cancelled)
+                throw e;
+            return null;
+        }
+    }
+
+    // a folder's entries, as Gio.FileInfo; links are not followed
+    async entries(path, attributes = 'standard::name') {
+        const all = [];
+        try {
+            const enumerator = await this.call(Gio.File.new_for_path(path), 'enumerate_children', attributes,
+                Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, GLib.PRIORITY_DEFAULT);
+            let some;
+            while ((some = await this.call(enumerator, 'next_files', 1000, GLib.PRIORITY_DEFAULT)).length)
+                all.push(...some);
+            await this.call(enumerator, 'close', GLib.PRIORITY_DEFAULT);
+        } catch (e) {
+            if (this.cancelled)
+                throw e;
+        }
+        return all;
+    }
+
+    async names(path) {
+        return (await this.entries(path)).map(info => info.get_name());
+    }
+
+    // what a process has open: Map fd -> target
+    async opened(pid) {
+        const infos = await this.entries(`/proc/${pid}/fd`, 'standard::name,standard::symlink-target');
+        return new Map(infos.map(info => [info.get_name(), info.get_symlink_target() || '']));
     }
 }
 
 // A process is the one the hook saw if it exists and started at the same time (pids get reused).
-function running(pid, start) {
-    const stat = readText(`/proc/${pid}/stat`);
+async function running(files, pid, start) {
+    const stat = await files.text(`/proc/${pid}/stat`);
     if (!stat)
         return false;
     const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ');   // fields from #3 on
@@ -112,114 +200,95 @@ function running(pid, start) {
 // and while its terminal's codex runs, when the hook could tell which one that is. The daemon unloads a thread a
 // minute after its last terminal closes. Status files from before the hook recorded a host have the daemon as
 // their pid. `opened` keeps each daemon's open files for one sweep.
-function alive(s, opened) {
+async function alive(files, s, opened) {
     let { pid, pidstart, host, hoststart } = s;
-    if (!host && s.agent === 'codex' && pid && (readText(`/proc/${pid}/cmdline`) || '').includes('\0--managed-daemon\0'))
+    if (!host && s.agent === 'codex' && pid && (await files.text(`/proc/${pid}/cmdline`) || '').includes('\0--managed-daemon\0'))
         [host, hoststart, pid] = [pid, pidstart, 0];
     if (host) {
-        if (!running(host, hoststart))
+        if (!await running(files, host, hoststart))
             return false;
         if (!opened.has(host))
-            opened.set(host, listDir(`/proc/${host}/fd`).map(fd => readLink(`/proc/${host}/fd/${fd}`)));
-        return opened.get(host).some(path => path.includes(s.session)) && (!pid || running(pid, pidstart));
+            opened.set(host, [...(await files.opened(host)).values()]);
+        return opened.get(host).some(path => path.includes(s.session)) && (!pid || await running(files, pid, pidstart));
     }
     if (!pid)
         return GLib.get_real_time() / 1e6 - s.updated < STALE;
-    return running(pid, pidstart);
+    return running(files, pid, pidstart);
 }
 
-function readLink(path) {
-    try {
-        return GLib.file_read_link(path);
-    } catch (e) {
-        return '';
-    }
-}
-
-function listDir(path) {
-    const names = [];
-    try {
-        const enumerator = Gio.File.new_for_path(path).enumerate_children('standard::name', Gio.FileQueryInfoFlags.NONE, null);
-        let info;
-        while ((info = enumerator.next_file(null)) !== null)
-            names.push(info.get_name());
-        enumerator.close(null);
-    } catch (e) {
-    }
-    return names;
+async function childPids(files, pid) {
+    const pids = [];
+    for (const task of await files.names(`/proc/${pid}/task`))
+        pids.push(...(await files.text(`/proc/${pid}/task/${task}/children`) || '').split(' ').filter(Boolean));
+    return pids;
 }
 
 // Claude Code runs every Bash command and every Monitor script as a direct child
 // `<shell> -c source …/shell-snapshots/snapshot-…`. A Monitor's stdout is a socket Claude reads its events
 // from; a Bash command's stdout is its task output file. 'monitor' wins over 'shell'; null when neither runs.
-function backgroundWork(pid) {
+async function backgroundWork(files, pid) {
     let work = null;
-    for (const task of listDir(`/proc/${pid}/task`)) {
-        const children = (readText(`/proc/${pid}/task/${task}/children`) || '').split(' ').filter(Boolean);
-        for (const child of children) {
-            if (!(readText(`/proc/${child}/cmdline`) || '').includes('/shell-snapshots/snapshot-'))
-                continue;
-            if (readLink(`/proc/${child}/fd/1`).startsWith('socket:'))
-                return 'monitor';
-            work = 'shell';
-        }
+    for (const child of await childPids(files, pid)) {
+        if (!(await files.text(`/proc/${child}/cmdline`) || '').includes('/shell-snapshots/snapshot-'))
+            continue;
+        if ((await files.opened(child)).get('1')?.startsWith('socket:'))
+            return 'monitor';
+        work = 'shell';
     }
     return work;
 }
 
-function readSessions() {
+async function readSessions(files) {
     const sessions = [];
-    let enumerator;
-    try {
-        enumerator = Gio.File.new_for_path(DIR).enumerate_children('standard::name', Gio.FileQueryInfoFlags.NONE, null);
-    } catch (e) {
-        return sessions;   // no session has run a hook yet
-    }
+    const muted = new Set(await files.names(MUTED));
     const opened = new Map();
-    let info;
-    while ((info = enumerator.next_file(null)) !== null) {
-        const name = info.get_name();
+    for (const name of await files.names(DIR)) {
         if (!name.endsWith('.json'))
             continue;
         const path = GLib.build_filenamev([DIR, name]);
+        const text = await files.text(path);
         let s;
         try {
-            s = JSON.parse(readText(path));
+            s = JSON.parse(text);
         } catch (e) {
             continue;   // file mid-write: read it on the next refresh
         }
         if (!s?.state)
             continue;
-        if (!alive(s, opened)) {
-            GLib.unlink(path);
-            GLib.unlink(GLib.build_filenamev([MUTED, s.session]));
-            GLib.unlink(planPath(s.session));
+        if (!await alive(files, s, opened)) {
+            // unless a hook wrote it again meanwhile: the session was resumed in a new process
+            if (await files.text(path) === text) {
+                GLib.unlink(path);
+                GLib.unlink(GLib.build_filenamev([MUTED, s.session]));
+                GLib.unlink(planPath(s.session));
+            }
             continue;
         }
         s.agent = AGENTS[s.agent] ? s.agent : 'claude';
-        const work = s.agent === 'claude' && (s.state === 'done' || s.state === 'idle') && s.pid && backgroundWork(s.pid);
+        const work = s.agent === 'claude' && (s.state === 'done' || s.state === 'idle') && s.pid && await backgroundWork(files, s.pid);
         if (work)
             s.state = work;
         s.account = s.account || 'default';
-        s.muted = GLib.file_test(GLib.build_filenamev([MUTED, s.session]), GLib.FileTest.EXISTS);
+        s.muted = muted.has(s.session);
         sessions.push(s);
     }
-    enumerator.close(null);
     return sessions.sort((a, b) => ORDER.indexOf(a.state) - ORDER.indexOf(b.state) || b.updated - a.updated);
 }
 
 // Map `<agent>/<account>` -> { updated, windows: [{ minutes, left (0..1), resets_at }] }, shortest window first.
 // A window whose reset time has passed starts again with nothing used.
-function readLimits() {
+async function readLimits(files) {
     const limits = new Map();
     const now = GLib.get_real_time() / 1e6;
-    for (const name of listDir(LIMITS)) {
+    for (const name of await files.names(LIMITS)) {
         if (!name.endsWith('.json'))
             continue;
         let l;
         try {
-            l = JSON.parse(readText(GLib.build_filenamev([LIMITS, name])));
+            l = JSON.parse(await files.text(GLib.build_filenamev([LIMITS, name])));
         } catch (e) {
+            if (files.cancelled)
+                throw e;
             continue;
         }
         if (!AGENTS[l?.agent] || !Array.isArray(l.windows))
@@ -248,16 +317,18 @@ function planPath(session) {
 }
 
 // Map session -> its resume plan (bin/claude-resume): { at (0: cancelled), made, auto }
-function readPlans() {
+async function readPlans(files) {
     const plans = new Map();
-    for (const name of listDir(RESUME)) {
+    for (const name of await files.names(RESUME)) {
         if (!name.endsWith('.json'))
             continue;
         try {
-            const p = JSON.parse(readText(GLib.build_filenamev([RESUME, name])));
+            const p = JSON.parse(await files.text(GLib.build_filenamev([RESUME, name])));
             if (typeof p?.at === 'number')
                 plans.set(name.slice(0, -'.json'.length), p);
         } catch (e) {
+            if (files.cancelled)
+                throw e;
         }
     }
     return plans;
@@ -274,11 +345,11 @@ function script(name) {
 
 // An account's config dir: the one its sessions run with (CLAUDE_CONFIG_DIR, CODEX_HOME), else ~/.<agent>-<id>
 // (~/.<agent> for default), the names the hook takes account ids from
-function accountDir(agent, account, sessions) {
+async function accountDir(files, agent, account, sessions) {
     const variable = agent === 'claude' ? 'CLAUDE_CONFIG_DIR' : 'CODEX_HOME';
     for (const s of sessions) {
         const pid = s.pid || s.host;
-        const dir = s.agent === agent && s.account === account && pid && environ(pid)[variable];
+        const dir = s.agent === agent && s.account === account && pid && (await environ(files, pid))[variable];
         if (dir)
             return dir;
     }
@@ -286,10 +357,14 @@ function accountDir(agent, account, sessions) {
 }
 
 // whether bin/claude-resume, the hook that wakes a limited session, waits under its process (or a shell of it)
-function hookWaits(pid) {
-    const children = p => listDir(`/proc/${p}/task`)
-        .flatMap(t => (readText(`/proc/${p}/task/${t}/children`) || '').split(' ').filter(Boolean));
-    return children(pid).some(c => [c, ...children(c)].some(d => (readText(`/proc/${d}/cmdline`) || '').includes('claude-resume')));
+async function hookWaits(files, pid) {
+    for (const child of await childPids(files, pid)) {
+        for (const p of [child, ...await childPids(files, child)]) {
+            if ((await files.text(`/proc/${p}/cmdline`) || '').includes('claude-resume'))
+                return true;
+        }
+    }
+    return false;
 }
 
 // nothing else has the keyboard: no menu, dialog, overview or lock screen open (they are modal), no modifier held
@@ -298,18 +373,8 @@ function keyboardFree() {
     return Main.modalCount === 0 && !(mods & MODIFIERS);
 }
 
-function run(argv) {
-    return new Promise((resolve, reject) => {
-        const proc = Gio.Subprocess.new(argv, Gio.SubprocessFlags.STDOUT_SILENCE | Gio.SubprocessFlags.STDERR_SILENCE);
-        proc.wait_check_async(null, (p, res) => {
-            try {
-                p.wait_check_finish(res);
-                resolve();
-            } catch (e) {
-                reject(e);
-            }
-        });
-    });
+function run(files, argv) {
+    return files.call(Gio.Subprocess.new(argv, Gio.SubprocessFlags.STDOUT_SILENCE | Gio.SubprocessFlags.STDERR_SILENCE), 'wait_check');
 }
 
 // the settings window (prefs.js), on one of its pages
@@ -328,14 +393,14 @@ function setMuted(session, muted) {
     }
 }
 
-function parentPid(pid) {
-    const stat = readText(`/proc/${pid}/stat`);
+async function parentPid(files, pid) {
+    const stat = await files.text(`/proc/${pid}/stat`);
     return stat ? Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[1]) : 0;
 }
 
-function environ(pid) {
+async function environ(files, pid) {
     const env = {};
-    for (const entry of (readText(`/proc/${pid}/environ`) || '').split('\0')) {
+    for (const entry of (await files.text(`/proc/${pid}/environ`) || '').split('\0')) {
         const eq = entry.indexOf('=');
         if (eq > 0)
             env[entry.slice(0, eq)] = entry.slice(eq + 1);
@@ -346,30 +411,32 @@ function environ(pid) {
 // The terminal window a process runs in: a window of its nearest ancestor that has any. A terminal with
 // several windows in one process (alacritty msg create-window) sets WINDOWID for its children, and
 // get_description() of an X11 window starts with its id in hex.
-function terminalWindow(pid) {
+async function terminalWindow(files, pid) {
+    const ancestors = [];
+    for (let p = pid; p > 1; p = await parentPid(files, p))
+        ancestors.push(p);
+    const xid = Number((await environ(files, pid)).WINDOWID);
+    // looked up last: a window could close during the reads
     const windows = global.get_window_actors().map(a => a.meta_window)
         .filter(w => w.get_window_type() === Meta.WindowType.NORMAL);
-    for (let p = pid; p > 1; p = parentPid(p)) {
+    for (const p of ancestors) {
         const owned = windows.filter(w => w.get_pid() === p);
-        if (owned.length > 1) {
-            const xid = Number(environ(pid).WINDOWID);
-            return owned.find(w => parseInt(w.get_description()) === xid) || owned[0];
-        }
         if (owned.length)
-            return owned[0];
+            return owned.find(w => parseInt(w.get_description()) === xid) || owned[0];
     }
     return null;
 }
 
 // `claude attach <id or part of the name>` processes, which show a background session in a terminal
-function attachClients() {
+async function attachClients(files) {
+    // pgrep looks through every process of the computer, outside GNOME Shell
+    const pgrep = Gio.Subprocess.new(['pgrep', '-x', 'claude'], Gio.SubprocessFlags.STDOUT_PIPE);
+    const [, out] = await files.call(pgrep, 'communicate_utf8', null);
     const clients = [];
-    for (const name of listDir('/proc')) {
-        if (!/^\d+$/.test(name) || (readText(`/proc/${name}/comm`) || '').trim() !== 'claude')
-            continue;
-        const args = (readText(`/proc/${name}/cmdline`) || '').split('\0');
+    for (const pid of out.split('\n').filter(Boolean)) {
+        const args = (await files.text(`/proc/${pid}/cmdline`) || '').split('\0');
         if (args[1] === 'attach' && args[2])
-            clients.push({ pid: Number(name), arg: args[2] });
+            clients.push({ pid: Number(pid), arg: args[2] });
     }
     return clients;
 }
@@ -385,10 +452,11 @@ function spawn(argv, config, cwd) {
 // Raise the terminal of a session. A background Claude session (claude --bg, run by the claude daemon) has none of
 // its own: its job id comes from `claude agents --json` of its account, then a terminal already attached to
 // it is raised, or a new one opened on `claude attach <id>`.
-function focusSession(s) {
-    const own = s.pid && terminalWindow(s.pid);
+async function focusSession(files, s) {
+    const raise = win => Main.activateWindow(win, global.display.get_current_time_roundtrip());
+    const own = s.pid && await terminalWindow(files, s.pid);
     if (own) {
-        Main.activateWindow(own);
+        raise(own);
         return;
     }
     const fail = why => Main.notifyError('Claude & Codex Sessions', `Can’t show ${s.project}: ${why}`);
@@ -396,39 +464,33 @@ function focusSession(s) {
         fail('its terminal window was not found');
         return;
     }
-    const config = accountDir('claude', s.account, [s]);
-    let proc;
+    const config = await accountDir(files, 'claude', s.account, [s]);
+    let job;
     try {
-        proc = spawn(['claude', 'agents', '--json'], config);
+        const [, out] = await files.call(spawn(['claude', 'agents', '--json'], config), 'communicate_utf8', null);
+        job = JSON.parse(out).find(j => j.sessionId === s.session);
     } catch (e) {
-        fail(e.message);
+        if (files.cancelled)
+            throw e;
+        fail(`claude agents --json failed (${e.message})`);
         return;
     }
-    proc.communicate_utf8_async(null, null, (p, res) => {
-        let job;
-        try {
-            job = JSON.parse(p.communicate_utf8_finish(res)[1]).find(j => j.sessionId === s.session);
-        } catch (e) {
-            fail(`claude agents --json failed (${e.message})`);
-            return;
-        }
-        if (!job?.id) {
-            fail('its terminal window was not found');
-            return;
-        }
-        const client = attachClients().find(c => c.arg === job.id || (job.name || '').includes(c.arg));
-        const attached = client && terminalWindow(client.pid);
-        if (attached) {
-            Main.activateWindow(attached);
-            return;
-        }
-        const terminal = GLib.find_program_in_path('alacritty') ? 'alacritty' : 'x-terminal-emulator';
-        try {
-            spawn([terminal, '-e', 'claude', 'attach', job.id], config, s.cwd);
-        } catch (e) {
-            fail(e.message);
-        }
-    });
+    if (!job?.id) {
+        fail('its terminal window was not found');
+        return;
+    }
+    const client = (await attachClients(files)).find(c => c.arg === job.id || (job.name || '').includes(c.arg));
+    const attached = client && await terminalWindow(files, client.pid);
+    if (attached) {
+        raise(attached);
+        return;
+    }
+    const terminal = GLib.find_program_in_path('alacritty') ? 'alacritty' : 'x-terminal-emulator';
+    try {
+        spawn([terminal, '-e', 'claude', 'attach', job.id], config, s.cwd);
+    } catch (e) {
+        fail(e.message);
+    }
 }
 
 // The account's light: its most urgent unmuted session, or 'muted' when every session is muted.
@@ -565,9 +627,13 @@ class ScrollSection extends PopupMenu.PopupMenuSection {
 class Indicator {
     constructor(settings) {
         this.settings = settings;
+        this.files = new Files();
+        this.sweeps = new Semaphore(1);   // one reading of the sessions, limits and plans at a time
+        this.checks = new Semaphore(1);   // one program asking Anthropic or Codex for limits at a time
         this.button = new PanelMenu.Button(0.0, 'Claude & Codex Sessions', false);
         this.box = new St.BoxLayout({ style_class: 'panel-status-menu-box claude-panel' });
         this.button.add_child(this.box);
+        this.button.visible = false;   // until the first sweep is in
         // the sessions scroll within half the screen (fit()); the footer under them stays in reach
         this.section = new ScrollSection();
         this.button.menu.addMenuItem(this.section);
@@ -581,7 +647,9 @@ class Indicator {
         this.openId = this.button.menu.connect('open-state-changed', (menu, open) => {
             if (!open)
                 return;
-            this.refresh(true);
+            this.draw(true);   // what the last sweep found, with fresh ages; then what changed since
+            this.opened = true;
+            this.refresh();
             if (GLib.get_monotonic_time() / 1e6 - this.polled > 60)
                 this.pollLimits(this.unknownLimits());
         });
@@ -623,7 +691,12 @@ class Indicator {
         this.checkTimer = 0;
         this.polled = -Infinity;
         this.sessions = [];             // at the last refresh
-        this.checking = new Map();      // agent -> the accounts (`<agent>/<account>`) its limits check asks for
+        this.limits = new Map();        // and the limits and resume plans it found
+        this.plans = new Map();
+        this.sweepQueued = false;       // a sweep, or a limits check, waits for its turn
+        this.checkQueued = false;
+        this.opened = false;            // the menu was opened since the last sweep began
+        this.checking = new Set();      // the accounts (`<agent>/<account>`) the limits check under way asks for
         this.wanted = new Set();        // accounts to ask for their limits next
         this.told = new Set();          // of those, the ones whose refresh button was pressed
         this.working = new Set();       // Codex accounts with a working session at the last refresh
@@ -654,12 +727,8 @@ class Indicator {
                 this.startCheckTimer();
             if (key === 'limits-auto-check' && settings.get_boolean(key))
                 this.pollLimits([...this.open]);
-            if (key === 'auto-resume' && !settings.get_boolean(key)) {
-                for (const [session, p] of readPlans()) {
-                    if (p.auto)
-                        GLib.unlink(planPath(session));
-                }
-            }
+            if (key === 'auto-resume' && !settings.get_boolean(key))
+                this.dropAutoPlans().catch(e => this.report(e));
             this.panelKey = null;   // redraw both with the new settings
             this.refresh(true);
         });
@@ -667,6 +736,20 @@ class Indicator {
         this.startTimer();
         this.startLimitsTimer();
         this.startCheckTimer();
+    }
+
+    // an error in what runs on its own, unless it is only that the extension was turned off
+    report(e) {
+        if (!this.files.cancelled)
+            logError(e, 'Claude & Codex Sessions');
+    }
+
+    // auto-resume was turned off
+    async dropAutoPlans() {
+        for (const [session, p] of await readPlans(this.files)) {
+            if (p.auto)
+                GLib.unlink(planPath(session));
+        }
     }
 
     startLimitsTimer() {
@@ -697,70 +780,89 @@ class Indicator {
 
     // the accounts with open sessions and no limits known yet
     unknownLimits() {
-        const limits = readLimits();
-        return [...this.open].filter(k => !limits.has(k));
+        return [...this.open].filter(k => !this.limits.has(k));
     }
 
     // whether an account's limits are being asked for, or are about to be
     isChecking(key) {
-        return this.wanted.has(key) || [...this.checking.values()].some(keys => keys.includes(key));
+        return this.wanted.has(key) || this.checking.has(key);
     }
 
     // Ask for the limits of the accounts given (`<agent>/<account>` keys): bin/claude-limits and bin/codex-limits
     // write them to LIMITS, which is watched. As tasks run, Claude's status line records them and the Codex accounts
     // with a working session are asked; the rest is asked for here only by a refresh button (told: those accounts,
-    // whose menu is redrawn when their check ends and whose failure is told) or the timed check. Accounts asked for
-    // while their agent's check runs wait for the next one.
+    // whose menu is redrawn when their check ends and whose failure is told) or the timed check. One check runs at a
+    // time; the accounts asked for meanwhile share the next one.
     pollLimits(keys, told = []) {
         keys.forEach(k => this.wanted.add(k));
         told.forEach(k => {
             this.wanted.add(k);
             this.told.add(k);
         });
-        for (const agent of Object.keys(AGENTS)) {
-            const asked = [...this.wanted].filter(k => k.startsWith(`${agent}/`));
-            if (this.checking.has(agent) || !asked.length)
-                continue;
-            asked.forEach(k => this.wanted.delete(k));
-            const tell = asked.filter(k => this.told.delete(k));
-            const accounts = asked.map(k => k.slice(agent.length + 1));
-            let proc;
-            try {
-                // through bash: a release zip or a checkout on a drive without file modes may not keep the x bit
-                proc = Gio.Subprocess.new(['bash', script(`${agent}-limits`), ...accounts.map(a => accountDir(agent, a, this.sessions))],
-                    Gio.SubprocessFlags.STDOUT_SILENCE | Gio.SubprocessFlags.STDERR_PIPE);
-            } catch (e) {
-                continue;
-            }
+        if (this.checkQueued || !this.wanted.size)
+            return;
+        this.checkQueued = true;
+        this.checks.run(async () => {
+            this.checkQueued = false;
+            for (const agent of Object.keys(AGENTS))
+                await this.checkLimits(agent);
+        }).catch(e => this.report(e));
+    }
+
+    // ask for the limits of an agent's wanted accounts, in one run of its script
+    async checkLimits(agent) {
+        const asked = [...this.wanted].filter(k => k.startsWith(`${agent}/`));
+        if (!asked.length)
+            return;
+        asked.forEach(k => {
+            this.wanted.delete(k);
+            this.checking.add(k);
+        });
+        const tell = asked.filter(k => this.told.delete(k));
+        let errors = '';
+        try {
+            const dirs = [];
+            for (const key of asked)
+                dirs.push(await accountDir(this.files, agent, key.slice(agent.length + 1), this.sessions));
             this.polled = GLib.get_monotonic_time() / 1e6;
-            this.checking.set(agent, asked);
-            proc.communicate_utf8_async(null, null, (p, res) => {
-                let errors = '';
-                try {
-                    errors = p.communicate_utf8_finish(res)[2] || '';
-                } catch (e) {
-                }
-                if (this.destroyed)
-                    return;
-                this.checking.delete(agent);
-                for (const key of tell) {
-                    const account = key.slice(agent.length + 1);
-                    const why = errors.split('\n').find(line => line.startsWith(`${account}: `));
-                    if (why)
-                        Main.notifyError('Claude & Codex Sessions', `Can’t check the usage limits of ${this.accountName(agent, account)}: ${why.slice(account.length + 2)}`);
-                }
-                if (tell.length)
-                    this.queueRefresh(true);
-                this.pollLimits([]);
-            });
+            errors = await this.runScript(`${agent}-limits`, dirs, asked.length * SCRIPT_TIMEOUT);
+        } finally {
+            this.checking.clear();
+        }
+        for (const key of tell) {
+            const account = key.slice(agent.length + 1);
+            const why = errors.split('\n').find(line => line.startsWith(`${account}: `));
+            if (why)
+                Main.notifyError('Claude & Codex Sessions', `Can’t check the usage limits of ${this.accountName(agent, account)}: ${why.slice(account.length + 2)}`);
+        }
+        if (tell.length)
+            this.queueRefresh(true);
+    }
+
+    // Run one of bin/'s scripts and return what it said on stderr. One that hangs is ended after `seconds`, or it
+    // would keep every later check waiting.
+    async runScript(name, args, seconds) {
+        // through bash: a release zip or a checkout on a drive without file modes may not keep the x bit
+        const proc = Gio.Subprocess.new(['bash', script(name), ...args], Gio.SubprocessFlags.STDOUT_SILENCE | Gio.SubprocessFlags.STDERR_PIPE);
+        const id = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, seconds, () => {
+            this.timeouts.delete(id);
+            proc.force_exit();
+            return GLib.SOURCE_REMOVE;
+        });
+        this.timeouts.add(id);
+        try {
+            return (await this.files.call(proc, 'communicate_utf8', null))[2] || '';
+        } finally {
+            if (this.timeouts.delete(id))
+                GLib.source_remove(id);
         }
     }
 
     // Resume plans: drop those of sessions that are gone or did something else since; plan a limited session's
     // when auto-resume is on and its own hook hasn't (once per limit); and type `continue` in the sessions whose
     // time came that no hook is waking. Returns the plans left.
-    resume(sessions) {
-        const plans = readPlans();
+    async resume(sessions) {
+        const plans = await readPlans(this.files);
         const now = GLib.get_real_time() / 1e6;
         for (const [session, p] of plans) {
             const s = sessions.find(x => x.session === session);
@@ -778,7 +880,7 @@ class Indicator {
                     this.plan(s, true);
                 }
             } else if (p?.at > 0 && p.at <= now && s.state !== 'working' && s.state !== 'waiting' &&
-                       (!hookWaits(s.pid) || now - p.at > WAKE_GRACE)) {
+                       (!await hookWaits(this.files, s.pid) || now - p.at > WAKE_GRACE)) {
                 this.wake(s);
             }
         }
@@ -786,23 +888,21 @@ class Indicator {
     }
 
     // Plan a session's resume for when its account's limit resets (bin/claude-resume plan, with fresh limits)
-    plan(s, auto) {
+    async plan(s, auto) {
         if (this.planning.has(s.session))
             return;
-        let proc;
-        try {
-            proc = Gio.Subprocess.new(['bash', script('claude-resume'), 'plan', s.session, s.agent,
-                accountDir(s.agent, s.account, this.sessions), ...(auto ? ['auto'] : [])],
-            Gio.SubprocessFlags.STDOUT_SILENCE | Gio.SubprocessFlags.STDERR_SILENCE);
-        } catch (e) {
-            return;
-        }
         this.planning.add(s.session);
-        proc.wait_async(null, () => {
-            this.planning.delete(s.session);
-            if (!this.destroyed)
-                this.queueRefresh(true);
-        });
+        try {
+            await this.checks.run(async () => {
+                const dir = await accountDir(this.files, s.agent, s.account, this.sessions);
+                await this.runScript('claude-resume', ['plan', s.session, s.agent, dir, ...(auto ? ['auto'] : [])], SCRIPT_TIMEOUT);
+            });
+        } catch (e) {
+            this.report(e);
+        }
+        this.planning.delete(s.session);
+        if (!this.files.cancelled)
+            this.queueRefresh(true);
     }
 
     // Type `continue` and Enter in the terminal of a session whose resume time came, and say so. Nothing is typed
@@ -818,7 +918,7 @@ class Indicator {
             why = e.message;
         }
         this.waking = false;
-        if (this.destroyed || why === 'busy')
+        if (this.files.cancelled || why === 'busy')
             return;
         GLib.unlink(planPath(s.session));
         if (why)
@@ -831,15 +931,15 @@ class Indicator {
     // given back) and typed on a virtual keyboard. The text and Enter go apart, or Enter could be taken as part of
     // a paste. Resolves to null once typed, 'busy' to try again later, or why it can't be.
     async typeContinue(s) {
-        const env = s.pid ? environ(s.pid) : {};
+        const env = s.pid ? await environ(this.files, s.pid) : {};
         if (env.TMUX && env.TMUX_PANE) {
             const tmux = ['tmux', '-S', env.TMUX.split(',')[0], 'send-keys', '-t', env.TMUX_PANE];
-            await run([...tmux, '-l', 'continue']);
+            await run(this.files, [...tmux, '-l', 'continue']);
             await this.wait(200);
-            await run([...tmux, 'Enter']);
+            await run(this.files, [...tmux, 'Enter']);
             return null;
         }
-        const win = s.pid && terminalWindow(s.pid);
+        const win = s.pid && await terminalWindow(this.files, s.pid);
         if (!win)
             return 'its terminal window was not found';
         if (!keyboardFree())
@@ -877,7 +977,7 @@ class Indicator {
     // a promise of `ms` milliseconds, never kept once the indicator is gone
     wait(ms) {
         return new Promise(resolve => {
-            if (this.destroyed)
+            if (this.files.cancelled)
                 return;
             const id = GLib.timeout_add(GLib.PRIORITY_DEFAULT, ms, () => {
                 this.timeouts.delete(id);
@@ -896,9 +996,7 @@ class Indicator {
             return;
         this.pending = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 100, () => {
             this.pending = 0;
-            const forced = this.forced;
-            this.forced = false;
-            this.refresh(forced);
+            this.refresh();
             return GLib.SOURCE_REMOVE;
         });
     }
@@ -908,7 +1006,7 @@ class Indicator {
         if (this.timer)
             GLib.source_remove(this.timer);
         this.timer = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, this.settings.get_int('refresh-interval'), () => {
-            this.refresh(false);
+            this.refresh();
             return GLib.SOURCE_CONTINUE;
         });
     }
@@ -948,10 +1046,26 @@ class Indicator {
         return this.settings.get_value('account-names').deep_unpack()[accountKey(agent, account)] || account;
     }
 
-    // force: rebuild the menu even when nothing changed (so the ages are fresh when it opens)
+    // Sweep, then redraw what changed (force: the menu even when nothing did). One sweep runs at a time and one more
+    // may wait: it starts after whatever asked for it, so the others that ask meanwhile share it.
     refresh(force) {
-        const all = readSessions();
+        this.forced ||= force;
+        if (this.sweepQueued)
+            return;
+        this.sweepQueued = true;
+        this.sweeps.run(() => {
+            this.sweepQueued = false;
+            return this.sweep();
+        }).catch(e => this.report(e));
+    }
+
+    async sweep() {
+        const { forced, opened: menuOpened } = this;
+        this.forced = this.opened = false;
+        const all = await readSessions(this.files);
+        const limits = await readLimits(this.files);
         this.sessions = all;
+        this.limits = limits;
         const key = s => `${s.agent}/${s.account}`;
         // a Codex account's limits move only while it works: asked for on the limits timer then, and once more
         // when it stops, for what its last turn used (Claude's status line does the same for Claude's)
@@ -964,16 +1078,20 @@ class Indicator {
         if (stopped.length)
             this.pollLimits(stopped);
         // an account just opened: ask once if nothing is known of it, so its bars show (always, with timed checks)
-        if (opened.length) {
-            const known = readLimits();
-            this.pollLimits(this.settings.get_boolean('limits-auto-check') ? opened : opened.filter(k => !known.has(k)));
-        }
-        const plans = this.resume(all);
+        if (opened.length)
+            this.pollLimits(this.settings.get_boolean('limits-auto-check') ? opened : opened.filter(k => !limits.has(k)));
+        this.plans = await this.resume(all);
+        this.draw(forced, menuOpened);
+    }
+
+    // Show what the last sweep found. force: rebuild the menu even when nothing changed; opened: rebuild it if
+    // something did although it is open (else it waits until it is closed, not to change under the pointer).
+    draw(force, opened) {
+        const { sessions: all, limits, plans } = this;
         const hiddenStates = this.hiddenStates();
         const sessions = all.filter(s => !hiddenStates.has(s.state));
         const hidden = all.length - sessions.length;
         const groups = this.groups(sessions);
-        const limits = readLimits();
         const showLimits = this.settings.get_boolean('show-limits');
         const limitsKey = (agent, account) => (limits.get(`${agent}/${account}`)?.windows || []).map(w => Math.round(w.left * 100)).join('/');
 
@@ -1019,9 +1137,10 @@ class Indicator {
         const menuKey = `${hidden};` + sessions.map(s => `${s.session}:${s.state}:${s.muted}:${s.message}`).join(',') +
             ';' + [...limits.keys()].map(k => `${k}:${limitsKey(...k.split('/'))}`).join(',') +
             ';' + [...plans].map(([session, p]) => `${session}:${p.at}`).join(',');
-        if (force || (menuKey !== this.menuKey && !this.button.menu.isOpen))
+        if (force || (menuKey !== this.menuKey && (opened || !this.button.menu.isOpen))) {
             this.buildMenu(groups, hidden, limits, plans);
-        this.menuKey = menuKey;
+            this.menuKey = menuKey;
+        }
     }
 
     buildMenu(groups, hidden, limits, plans) {
@@ -1181,7 +1300,7 @@ class Indicator {
         // while a menu is open, and would leave the window without its outline
         item.connect('activate', () => {
             this.button.menu.itemActivated();
-            focusSession(s);
+            focusSession(this.files, s).catch(e => this.report(e));
         });
         const st = STATES[s.state] || STATES.idle;
         item.add_child(light(s.state));
@@ -1209,14 +1328,14 @@ class Indicator {
             s.muted = !s.muted;
             setMuted(s.session, s.muted);
             show(s.muted);
-            this.refresh(false);
+            this.refresh();
         });
         item.add_child(toggle);
         return item;
     }
 
     destroy() {
-        this.destroyed = true;   // for the checks, plans and typing still under way
+        this.files.cancel();   // the sweep, checks, plans and typing still under way stop where they are
         this.settings.disconnect(this.settingsId);
         this.settings = null;
         this.watch.disconnect(this.watchId);
