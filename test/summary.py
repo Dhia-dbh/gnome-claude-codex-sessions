@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Sums up test/results/<target>/ as test/results/summary.md: per target, the GNOME Shell, the build used, whether
-the extension came up (state, indicator, menu, settings window) and any JavaScript errors it logged; and a contact
+the extension came up (state, indicator, menu, settings window), whether its asynchronous updates hold (async.txt, dead.txt), and whether a clicked session's window is raised and gets what is typed (raise.txt, typed.txt) and any JavaScript errors it logged; and a contact
 sheet of the screenshots, test/results/sheet.png (Pillow, when installed). Usage: summary.py target..."""
 import json, os, re, sys
 
@@ -32,15 +32,19 @@ for t in sys.argv[1:]:
     menu = read(t, 'menu.txt').strip() == 'ok'
     cycle = read(t, 'cycle.txt').split('\n')[:-1]
     cycled = len(cycle) == 3 and all(l.endswith(': ok') for l in cycle)
-    ok = not failed and cycled and state == 'ENABLED' and st.get('indicator') and menu and not any('rror' in l for l in ours)
+    single = read(t, 'async.txt').split('\n')[:2] == ['single: ok', 'midsweep: ok']
+    dead = read(t, 'dead.txt').splitlines()
+    single = single and dead[:1] == ['dead: test-0 test-1 test-2 test-4'] and 'test-3.json' not in dead
+    raised = read(t, 'raise.txt').strip() == 'raise: ok' and read(t, 'typed.txt') == 'continue'
+    ok = raised and not failed and cycled and single and state == 'ENABLED' and st.get('indicator') and menu and not any('rror' in l for l in ours)
     rows.append((t, shell, build, failed or state, '✅' if st.get('indicator') else '❌', '✅' if menu else '❌',
-                 '✅' if cycled else '❌',                  '📷' if prefs else '—', len(ours), '✅' if ok else '❌'))
+                 '✅' if cycled else '❌', '✅' if single else '❌', '✅' if raised else '❌', '📷' if prefs else '—', len(ours), '✅' if ok else '❌'))
     if ours:
         open(os.path.join(RES, t, 'our-messages.txt'), 'w').write('\n'.join(ours) + '\n')
     shots.append((t, shell, [os.path.join(RES, t, f) for f in ('menu.png', 'prefs.png')]))
 
-lines = ['| Target | GNOME Shell | Build | Extension | Top-bar button | Menu | Off and on | Settings window | Messages | Pass |',
-         '|---|---|---|---|---|---|---|---|---|---|']
+lines = ['| Target | GNOME Shell | Build | Extension | Top-bar button | Menu | Off and on | Async | Click | Settings window | Messages | Pass |',
+         '|---|---|---|---|---|---|---|---|---|---|---|---|']
 lines += ['| ' + ' | '.join(str(c) for c in r) + ' |' for r in rows]
 open(os.path.join(RES, 'summary.md'), 'w').write('\n'.join(lines) + '\n')
 print('\n'.join(lines))

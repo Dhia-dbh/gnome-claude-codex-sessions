@@ -47,6 +47,13 @@ cmd close > /dev/null
 sleep 0.5
 for which in menu pages menu; do echo -n "$which: "; cmd cycle $which; echo; sleep 0.5; done > "$OUT/cycle.txt"   # no $(cmd): it counts
 
+{ echo -n "single: "; cmd single; echo; } > "$OUT/async.txt"
+{ echo -n "midsweep: "; cmd midsweep; echo; } >> "$OUT/async.txt"
+# a session whose process ends is dropped, and only that one
+kill "$(python3 -c 'import json, os; print(json.load(open(os.path.expanduser("~/.cache/claude-status/test-3.json")))["pid"])')"
+sleep 0.5; cmd refresh > /dev/null; sleep 1
+{ echo -n "dead: "; cmd sessions; echo; ls ~/.cache/claude-status/; } > "$OUT/dead.txt"
+
 # the settings window, through the shell like the Extensions app does; its process gets the session's display
 dbus-update-activation-environment WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-0}" XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" 2>/dev/null
 WAYLAND_DISPLAY=$(cd "$XDG_RUNTIME_DIR" && ls wayland-* 2>/dev/null | grep -v lock | head -1)
@@ -55,8 +62,23 @@ gnome-extensions prefs "$UUID" > "$OUT/prefs.log" 2>&1
 sleep 8
 cmd shot "$OUT/prefs.png" > /dev/null
 cmd state > "$OUT/state-after.json"
+# clicking a session raises its window, and `continue` typed in it arrives: test/window.js stands in for a terminal
+WAYLAND_DISPLAY="$WAYLAND_DISPLAY" GDK_BACKEND=wayland gjs /ext/test/window.js "$OUT/typed.txt" > "$OUT/window.log" 2>&1 &
+window=$!
+sleep 2
+python3 - "$window" <<'EOF'
+import json, os, sys, time
+pid = int(sys.argv[1])
+start = int(open(f'/proc/{pid}/stat').read().rsplit(')', 1)[1].split()[19])
+path = os.path.expanduser('~/.cache/claude-status/test-raise.json')
+json.dump(dict(session='test-raise', agent='claude', account='work', state='working', project='raiseme', cwd='/', message='',
+               pid=pid, pidstart=start, updated=int(time.time()), started=int(time.time())), open(path + '.tmp', 'w'))
+os.rename(path + '.tmp', path)
+EOF
+sleep 1
+{ echo -n "raise: "; cmd raise "$window"; echo; } > "$OUT/raise.txt"
 
 gnome-extensions info "$UUID" > "$OUT/info.txt" 2>&1
-kill $shell 2>/dev/null
+kill $window $shell 2>/dev/null
 wait $shell 2>/dev/null
 exit 0

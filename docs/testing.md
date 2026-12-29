@@ -19,7 +19,7 @@ test/run.sh fedora-43 archlinux     # or some
 For each target it builds an image once (`test/images/`), starts GNOME Shell headless on Wayland with the
 extension (installed from its zip, as from extensions.gnome.org) and a test helper extension (`test/helper/`, which takes screenshots and opens the menu from inside
 the shell), fakes a few sessions (`test/fake.py`), and checks that the extension is enabled with its top-bar
-button, opens its menu and its settings window, turns it off and on again with a menu open, and keeps the screenshots and logs in `test/results/<target>/`.
+button, opens its menu and its settings window, turns it off and on again with a menu open and in the middle of a sweep, that only one sweep and one limits check run at a time, that a session whose process ended is dropped, and keeps the screenshots and logs in `test/results/<target>/`.
 `test/results/summary.md` sums it up and `test/results/sheet.png` puts the screenshots side by side. The Test
 workflow (`.github/workflows/test.yml`) runs the same on every push and pull request.
 
@@ -36,8 +36,8 @@ workflow (`.github/workflows/test.yml`) runs the same on every push and pull req
 | Fedora 44, Ubuntu 26.04 | 50 | build/45 |
 | Arch Linux | 51.2 | build/45 |
 
-All pass. What the containers can't show: clicking a session to raise its terminal, and typing `continue` in a
-terminal when a limit resets, need real terminal windows; they were tried by hand on GNOME 42 (X11).
+All pass. The containers have no terminal: a small window (`test/window.js`) stands in for one to test clicking a session
+to raise it, and typing `continue` in it.
 
 The containers have no system bus, so `test/session.sh` points the system bus at the session bus and starts a
 stand-in for systemd-localed (`test/fake-localed.js`), without which GNOME Shell 45 and 47 crash at start.
